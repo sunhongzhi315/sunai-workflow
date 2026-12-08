@@ -49,4 +49,31 @@ sunai review empty-input --candidate "$candidate" --by example-reviewer \
   --note "Example review of empty and nonempty inputs and the scoped diff."
 git add design.md example.py test_example.py
 git commit -qm "Handle empty input"
+sunai audit empty-input --commit HEAD >/dev/null
+printf '%s\n' 'Reviewed commit: audit passed.' >&2
+
+printf 'def average(values):\n    return sum(values) / len(values) if values else 1\n' > example.py
+if changed_report=$(sunai audit empty-input --commit HEAD); then
+    printf '%s\n' 'Expected the audit to reject the edited file.' >&2
+    exit 1
+else
+    audit_code=$?
+    if [ "$audit_code" -ne 1 ]; then
+        exit "$audit_code"
+    fi
+fi
+printf '%s\n' "$changed_report" | python3 -c '
+import json
+import sys
+
+report = json.load(sys.stdin)
+if report["complete"] or not report["pending"]:
+    raise SystemExit("Expected pending evidence after editing the file.")
+print("Edited file: audit blocked.")
+for item in report["pending"]:
+    print(f"- {item}")
+' >&2
+
+git show HEAD:example.py > example.py
+printf '%s\n' 'Restored the reviewed file. Running the final audit.' >&2
 sunai audit empty-input --commit HEAD

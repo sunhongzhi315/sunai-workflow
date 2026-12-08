@@ -17,7 +17,7 @@ python3 -m pip install --no-deps .
 sh examples/quickstart.sh
 ```
 
-示例在临时仓库中演示先让测试按预期失败，再完成实现、重构、验证和评审。最后输出 `"complete": true`。
+示例在临时仓库中完成测试、评审和提交核验，再故意改一行代码，展示旧证据如何失效。恢复已评审文件后，最后输出 `"complete": true`。详见[评审后改了一行的演示](examples/review-drift.md)。
 
 ## 在自己的项目中使用
 

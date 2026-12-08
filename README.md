@@ -22,8 +22,10 @@ sh examples/quickstart.sh
 ```
 
 The example creates a disposable Git repository, records a failing test for a
-small Python function, fixes the function, and runs through review and the
-completion audit. The final JSON contains `"complete": true`.
+small Python function, fixes it, and audits the reviewed commit. It then
+changes one line to show why the old evidence no longer applies and restores
+the reviewed file. The final JSON contains `"complete": true`.
+See the [review drift demo](examples/review-drift.md) for the walkthrough.
 
 ## Use it in another project
 
