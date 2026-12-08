@@ -45,7 +45,7 @@ def profile_arguments(parser):
 
 
 def parser_for_cli():
-    parser = argparse.ArgumentParser(prog="shzai", description="Plan and verify a development change.")
+    parser = argparse.ArgumentParser(prog="sunai", description="Plan and verify a development change.")
     tasks = parser.add_subparsers(dest="task", required=True)
     tasks.add_parser("doctor", help="inspect Git and this worktree without creating a run")
     profile_arguments(tasks.add_parser("classify", help="show the mode and required checks"))
@@ -249,7 +249,7 @@ def main(argv=None):
             return 0
         run = Run(repo, args.change)
         if args.task != "start" and not run.state_path.exists():
-            raise WorkflowError("change not found in this worktree; run shzai start")
+            raise WorkflowError("change not found in this worktree; run sunai start")
         with run.lock():
             if args.task == "start":
                 start(repo, run, args)
@@ -269,9 +269,9 @@ def main(argv=None):
             else:
                 record_review(repo, run, state, args)
     except KeyboardInterrupt:
-        print("shzai: interrupted", file=sys.stderr)
+        print("sunai: interrupted", file=sys.stderr)
         return 130
     except (WorkflowError, OSError, ValueError, re.error) as error:
-        print(f"shzai: {error}", file=sys.stderr)
+        print(f"sunai: {error}", file=sys.stderr)
         return 2
     return 0

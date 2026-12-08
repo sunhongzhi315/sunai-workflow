@@ -1,8 +1,8 @@
-# shzai workflow
+# SunAI Workflow
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [![CI](https://github.com/sunhongzhi315/sunai-workflow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sunhongzhi315/sunai-workflow/actions/workflows/ci.yml)
 
-shzai is a Git-friendly development workflow for maintainers and coding
+SunAI Workflow is a Git-friendly development workflow for maintainers and coding
 agents. It lets small changes use a short plan and gives larger changes room
 for design, while tying test runs, checks, and review to the files being
 delivered.
@@ -13,8 +13,8 @@ You need Python 3.11+, Git 2.31+, and macOS or Linux. The CLI uses the Python
 standard library at runtime.
 
 ```sh
-git clone https://github.com/sunhongzhi315/shzai-workflow.git
-cd shzai-workflow
+git clone https://github.com/sunhongzhi315/sunai-workflow.git
+cd sunai-workflow
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install --no-deps .
@@ -27,29 +27,32 @@ completion audit. The final JSON contains `"complete": true`.
 
 ## Use it in another project
 
-1. Run `shzai doctor` to inspect Git and your worktree. Use
-   `shzai classify --files 4 --modules 1` to choose the depth of your plan.
+1. Run `sunai doctor` to inspect Git and your worktree. Use
+   `sunai classify --files 4 --modules 1` to choose the depth of your plan.
    Add `--contract`, `--migration`, `--architecture`, or `--release` when they apply.
 2. Write the plan and acceptance criteria in a file in the project. From the
-   worktree, run `shzai start empty-input --spec design.md --scenario empty-list`.
+   worktree, run `sunai start empty-input --spec design.md --scenario empty-list`.
    Repeat `--scenario` for each behavior to test. Use `--kind docs` for a
    documentation change and run a documentation check through the `docs` gate.
-3. Run `shzai tdd` for red, green, and refactor with the same test command.
+3. Run `sunai tdd` for red, green, and refactor with the same test command.
    Red requires a failed test whose log matches the intended assertion. Pass
    the real project command after `--`.
-4. Run the project's required checks with `shzai check`. For example,
-   `shzai check empty-input test -- python3 -m unittest discover -v` records
+4. Run the project's required checks with `sunai check`. For example,
+   `sunai check empty-input test -- python3 -m unittest discover -v` records
    the test suite. Add required lint or build checks with `--require` at start.
-5. Use `shzai status empty-input` to get the candidate hash. Review the diff
-   against the recorded base and include any new files. Use `shzai review` with
+5. Use `sunai status empty-input` to get the candidate hash. Review the diff
+   against the recorded base and include any new files. Use `sunai review` with
    `--candidate`, `--by`, and `--note` to record who reviewed it and what they
    checked.
-6. Run `shzai audit empty-input`. If the code changes, refresh the listed
+6. Run `sunai audit empty-input`. If the code changes, refresh the listed
    checks, rerun each scenario's refactor step against the final files, and
    review the updated diff. If the acceptance criteria change, start a new run
    with the revised plan.
 
-Use `shzai --help` and `shzai <command> --help` for the full CLI reference.
+Use `sunai --help` and `sunai <command> --help` for the full CLI reference.
+Existing scripts can also use the `shzai` command. When reusing an environment
+that contains `shzai-workflow`, uninstall the old package before installing
+`sunai-workflow`.
 See [the runnable example](examples/quickstart.sh) for the complete sequence.
 
 ### Choose the depth of the plan
@@ -67,8 +70,8 @@ each selected gate.
 
 ### Understand the evidence
 
-- shzai stores state and command logs under the worktree's Git metadata
-  directory. Run `shzai status` to resume a change in the same worktree.
+- SunAI stores state and command logs under the worktree's Git metadata
+  directory. Run `sunai status` to resume a change in the same worktree.
 - The candidate is the entire Git-visible working copy. It includes untracked,
   unignored files and reflects deletions and executable bits. Use an isolated
   worktree for unrelated changes. For a branch with commits already made for
@@ -84,7 +87,7 @@ each selected gate.
   worktree and use GitHub CI to check the submitted commit. Submodules need
   separate runs in their own repositories.
 - Before committing, check that the staged files match the reviewed scope.
-  Run `shzai audit empty-input --commit HEAD` after committing for an exact
+  Run `sunai audit empty-input --commit HEAD` after committing for an exact
   file and mode comparison against the reviewed working copy. A repository
   that normalizes line endings or applies Git filters can produce different
   blob bytes. Run verification in a checkout with matching bytes.
@@ -94,9 +97,9 @@ each selected gate.
 
 ### Use with a coding agent
 
-Copy [the skill](skills/shzai-workflow) into your agent's skill directory.
+Copy [the skill](skills/sunai-workflow) into your agent's skill directory.
 For Codex in a project, from the project root create `.agents/skills/` and
-copy the whole `shzai-workflow` folder there. Install the CLI into an
+copy the whole `sunai-workflow` folder there. Install the CLI into an
 environment available to the agent.
 
 ## Contribute

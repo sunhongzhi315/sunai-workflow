@@ -1,1 +1,1 @@
-"""Local evidence for the shzai development workflow."""
+"""Local evidence for the SunAI development workflow."""

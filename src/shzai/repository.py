@@ -131,7 +131,7 @@ class Run:
 
     def load(self):
         if not self.state_path.exists():
-            raise WorkflowError("change not found in this worktree; run shzai start")
+            raise WorkflowError("change not found in this worktree; run sunai start")
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
         if state.get("version") != 1:
             raise WorkflowError("unsupported workflow state version")
