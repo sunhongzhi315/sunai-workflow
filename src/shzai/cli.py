@@ -38,6 +38,7 @@ def profile_arguments(parser):
     parser.add_argument("--contract", action="store_true", help="adds or changes a public contract")
     parser.add_argument("--migration", action="store_true")
     parser.add_argument("--architecture", action="store_true")
+    parser.add_argument("--release", action="store_true", help="requires an independent release")
     parser.add_argument("--kind", choices=("code", "docs"), default="code")
     parser.add_argument("--risk", choices=RISKS, action="append", default=[])
     parser.add_argument("--require", choices=EXTRA_GATES, action="append", default=[])
@@ -46,6 +47,7 @@ def profile_arguments(parser):
 def parser_for_cli():
     parser = argparse.ArgumentParser(prog="shzai", description="Plan and verify a development change.")
     tasks = parser.add_subparsers(dest="task", required=True)
+    tasks.add_parser("doctor", help="inspect Git and this worktree without creating a run")
     profile_arguments(tasks.add_parser("classify", help="show the mode and required checks"))
     start = tasks.add_parser("start", help="record a reviewed plan for a change")
     start.add_argument("change", type=slug)
@@ -68,13 +70,15 @@ def parser_for_cli():
     review.add_argument("--candidate", required=True)
     review.add_argument("--by", required=True, help="reviewer name or GitHub login")
     review.add_argument("--note", required=True, help="review findings and disposition")
-    for name in ("status", "audit"):
-        tasks.add_parser(name, help="show evidence and pending work").add_argument("change", type=slug)
+    tasks.add_parser("status", help="show evidence and pending work").add_argument("change", type=slug)
+    audit = tasks.add_parser("audit", help="check completion and optionally verify a commit")
+    audit.add_argument("change", type=slug)
+    audit.add_argument("--commit", help="commit or ref that must match the audited file snapshot")
     return parser
 
 
 def classify(args):
-    if args.owners > 1 or args.contract or args.migration or args.architecture:
+    if args.owners > 1 or args.contract or args.migration or args.architecture or args.release:
         mode = "full"
     elif args.modules > 1 or args.files >= 10:
         mode = "delta"
@@ -91,11 +95,10 @@ def start(repo, run, args):
         raise WorkflowError("supply at least one --scenario for a code change")
     if len(set(args.scenario)) != len(args.scenario):
         raise WorkflowError("scenario names must be unique")
-    base = repo.git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}")
     state = {
         "version": 1,
         **classify(args),
-        "base": base.decode().strip(),
+        "base": repo.commit(args.base),
         "spec": args.spec,
         "spec_hash": repo.specification(args.spec),
         "scenarios": {scenario: [] for scenario in args.scenario},
@@ -191,7 +194,7 @@ def spec_matches(repo, state):
         return False
 
 
-def report(repo, run, state):
+def report(repo, run, state, commit=None):
     candidate = repo.snapshot()
     pending = []
     if not spec_matches(repo, state):
@@ -209,7 +212,12 @@ def report(repo, run, state):
             pending.append(f"check {gate}: run on the current candidate")
     if not state["review"] or state["review"]["candidate"] != candidate:
         pending.append("review: record approval of the current candidate")
-    return {"complete": not pending, "candidate": candidate, "pending": pending, **state}
+    if commit and repo.committed_snapshot(commit) != candidate:
+        pending.append("commit does not contain the exact audited working tree files")
+    result = {"complete": not pending, "candidate": candidate, "pending": pending, **state}
+    if commit:
+        result["commit"] = commit
+    return result
 
 
 def main(argv=None):
@@ -231,6 +239,14 @@ def main(argv=None):
 
     try:
         repo = Repository()
+        if args.task == "doctor":
+            print(json.dumps({
+                "root": str(repo.root),
+                "runtime": str(repo.runtime),
+                "git": repo.git("version").decode().strip(),
+                "working_tree_dirty": bool(repo.git("status", "--porcelain=v1", "-z")),
+            }, indent=2))
+            return 0
         run = Run(repo, args.change)
         if args.task != "start" and not run.state_path.exists():
             raise WorkflowError("change not found in this worktree; run shzai start")
@@ -240,7 +256,8 @@ def main(argv=None):
                 return 0
             state = run.load()
             if args.task in ("status", "audit"):
-                result = report(repo, run, state)
+                ref = getattr(args, "commit", None)
+                result = report(repo, run, state, repo.commit(ref) if ref else None)
                 print(json.dumps(result, indent=2))
                 return int(args.task == "audit" and not result["complete"])
             if not spec_matches(repo, state):

@@ -25,6 +25,18 @@ def git(*args, cwd=None):
     return result.stdout
 
 
+def object_digest(algorithm, size):
+    # Git hashes a typed, length-prefixed object. Use raw working copy bytes.
+    return hashlib.new(algorithm, f"blob {size}\0".encode())
+
+
+def fingerprint(entries):
+    snapshot = hashlib.sha256()
+    for name, mode, oid in entries:
+        snapshot.update(mode + b" " + oid + b" " + name + b"\0")
+    return snapshot.hexdigest()
+
+
 class Repository:
     def __init__(self):
         self.root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
@@ -33,6 +45,19 @@ class Repository:
 
     def git(self, *args):
         return git(*args, cwd=self.root)
+
+    def commit(self, ref):
+        return self.git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+
+    def committed_snapshot(self, commit):
+        entries = []
+        for entry in self.git("ls-tree", "-rz", "--full-tree", commit).split(b"\0")[:-1]:
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, oid = metadata.split()
+            if kind != b"blob":
+                raise WorkflowError("submodules require a separate workflow in their own repository")
+            entries.append((name, mode, oid))
+        return fingerprint(sorted(entries))
 
     def snapshot(self):
         """Bind the working copy's Git-visible paths without writing to the index."""
@@ -49,7 +74,8 @@ class Repository:
 
         untracked = self.git("ls-files", "--others", "--exclude-standard", "-z")
         paths.update(untracked.split(b"\0")[:-1])
-        snapshot = hashlib.sha256()
+        entries = []
+        object_format = self.git("rev-parse", "--show-object-format").decode().strip()
         for name in sorted(paths):
             path = self.root / os.fsdecode(name)
             if not path.parent.resolve().is_relative_to(self.root):
@@ -62,15 +88,20 @@ class Repository:
                 continue  # A tracked file can be replaced by a directory of new files.
             if stat.S_ISLNK(mode):
                 file_mode = b"120000"
-                file_hash = hashlib.sha256(os.fsencode(path.readlink())).hexdigest()
+                target = os.fsencode(path.readlink())
+                blob = object_digest(object_format, len(target))
+                blob.update(target)
             elif stat.S_ISREG(mode):
                 file_mode = b"100755" if mode & stat.S_IXUSR else b"100644"
-                file_hash = digest_file(path)
+                with path.open("rb") as file:
+                    blob = object_digest(object_format, os.fstat(file.fileno()).st_size)
+                    for chunk in iter(lambda: file.read(128 * 1024), b""):
+                        blob.update(chunk)
             else:
                 raise WorkflowError(f"unsupported Git candidate path: {path}")
-            snapshot.update(file_mode + b" " + file_hash.encode() + b" " + name + b"\0")
+            entries.append((name, file_mode, blob.hexdigest().encode()))
 
-        return snapshot.hexdigest()
+        return fingerprint(entries)
 
     def specification(self, name):
         relative = Path(name)

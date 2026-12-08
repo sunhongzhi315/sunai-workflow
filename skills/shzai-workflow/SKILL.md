@@ -9,8 +9,9 @@ Run commands from the target Git worktree with the installed `shzai` CLI.
 
 1. Inspect the repository's instructions, relevant code, existing tests, and any
    issue or design material. For read-only requests, stop after the assessment.
-2. Run `shzai classify` with the estimated files, modules, owners, contract,
-   migration, and architecture flags. Add risks for security, compatibility,
+2. Run `shzai doctor` to inspect the worktree, then `shzai classify` with the
+   estimated files, modules, owners, contract, migration, architecture, and
+   release flags. Add risks for security, compatibility,
    or integration where they apply. Keep a short plan for lite changes, cover
    affected components for delta changes, and document contracts, ownership,
    rollout, and rollback as applicable for full changes. Resolve decisions
@@ -25,11 +26,13 @@ Run commands from the target Git worktree with the installed `shzai` CLI.
    test entry points. Execute the required checks through `shzai check`.
 5. Review the diff from the recorded base, including untracked files that will
    be submitted. Check acceptance, edge cases, compatibility, and scope.
-   Obtain a separate review when feasible. Record who actually reviewed the
+   Have a separate maintainer or review agent examine the candidate. Record who reviewed the
    candidate using `shzai review` and the candidate from `shzai status`.
 6. Run `shzai audit` and address each pending item. After edits, rerun stale
    checks and scenario refactor steps, and review the updated candidate. A
-   change to the agreed spec starts a new run with the revised criteria.
+   change to the agreed spec starts a new run with the revised criteria. Save
+   reusable findings in the relevant project documentation when applicable.
 7. For an authorized GitHub handoff, verify that the staged diff matches what
-   was reviewed. Put the scope, test summary, and remaining limits in the PR.
+   was reviewed. After committing, run `shzai audit <change> --commit HEAD`.
+   Put the scope, test summary, and remaining limits in the PR.
    Keep local state and logs out of the PR and verify GitHub CI independently.

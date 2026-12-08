@@ -27,8 +27,9 @@ completion audit. The final JSON contains `"complete": true`.
 
 ## Use it in another project
 
-1. Run `shzai classify --files 4 --modules 1` to choose the depth of your plan.
-   Add `--contract`, `--migration`, or `--architecture` when they apply.
+1. Run `shzai doctor` to inspect Git and your worktree. Use
+   `shzai classify --files 4 --modules 1` to choose the depth of your plan.
+   Add `--contract`, `--migration`, `--architecture`, or `--release` when they apply.
 2. Write the plan and acceptance criteria in a file in the project. From the
    worktree, run `shzai start empty-input --spec design.md --scenario empty-list`.
    Repeat `--scenario` for each behavior to test. Use `--kind docs` for a
@@ -57,7 +58,7 @@ See [the runnable example](examples/quickstart.sh) for the complete sequence.
 | --- | --- | --- |
 | Lite | One owner, one module, fewer than ten affected files | Scope and acceptance criteria |
 | Delta | One owner, a wider change within existing contracts | One design covering affected modules, interfaces, and regression risks |
-| Full | Multiple owners, a public contract change, a migration, or an architectural change | Review the design and define ownership, compatibility, rollout, and rollback where applicable |
+| Full | Multiple owners, a public contract change, a migration, an architectural change, or an independent release | Review the design and define ownership, compatibility, rollout, and rollback where applicable |
 
 The classification uses the profile you supply. Risk checks are independent
 of the mode. Add `--risk security`, `--risk compatibility`, or
@@ -83,8 +84,13 @@ each selected gate.
   worktree and use GitHub CI to check the submitted commit. Submodules need
   separate runs in their own repositories.
 - Before committing, check that the staged files match the reviewed scope.
-  When opening a GitHub PR, share a test summary and the links to the checks
-  that ran on the PR commit.
+  Run `shzai audit empty-input --commit HEAD` after committing for an exact
+  file and mode comparison against the reviewed working copy. A repository
+  that normalizes line endings or applies Git filters can produce different
+  blob bytes. Run verification in a checkout with matching bytes.
+- When opening a GitHub PR, share a test summary and the links to the checks
+  that ran on the PR commit. Record any finding worth reusing in the
+  relevant project documentation.
 
 ### Use with a coding agent
 

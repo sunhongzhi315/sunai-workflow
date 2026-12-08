@@ -47,4 +47,6 @@ shzai check empty-input test -- python3 -m unittest discover -v
 candidate=$(shzai status empty-input | python3 -c 'import json, sys; print(json.load(sys.stdin)["candidate"])')
 shzai review empty-input --candidate "$candidate" --by example-reviewer \
   --note "Example review of empty and nonempty inputs and the scoped diff."
-shzai audit empty-input
+git add design.md example.py test_example.py
+git commit -qm "Handle empty input"
+shzai audit empty-input --commit HEAD

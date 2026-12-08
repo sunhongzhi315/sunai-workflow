@@ -73,6 +73,14 @@ class ExampleTest(unittest.TestCase):
                          "delta")
         self.assertEqual(json.loads(self.cli(*base, "--contract").stdout)["mode"],
                          "full")
+        self.assertEqual(json.loads(self.cli(*base, "--release").stdout)["mode"],
+                         "full")
+
+    def test_doctor_reports_worktree(self):
+        status = json.loads(self.cli("doctor").stdout)
+        self.assertEqual(status["root"], str(self.repo.resolve()))
+        self.assertTrue(status["working_tree_dirty"])
+        self.assertFalse((self.repo / ".git" / "shzai").exists())
 
     def test_scenario_review_and_checks_must_cover_final_candidate(self):
         self.init("--risk", "integration")
@@ -88,10 +96,14 @@ class ExampleTest(unittest.TestCase):
         self.assertIn("integration", " ".join(self.snapshot("audit", code=1)["pending"]))
         self.cli("check", "example", "integration", "--", *self.test_command)
         self.assertTrue(self.snapshot("audit")["complete"])
+        prior_commit = json.loads(self.cli("audit", "example", "--commit", "HEAD", code=1).stdout)
+        self.assertIn("commit", " ".join(prior_commit["pending"]))
         self.git("add", "feature.py", "test_feature.py", "design.md")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
                  "commit", "--quiet", "-m", "change")
-        self.assertTrue(self.snapshot("audit")["complete"])
+        committed = json.loads(self.cli("audit", "example", "--commit", "HEAD").stdout)
+        self.assertTrue(committed["complete"])
+        self.assertEqual(committed["commit"], self.git("rev-parse", "HEAD"))
         self.write("feature.py", "def answer():\n    return 43\n")
         self.assertFalse(self.snapshot("audit", code=1)["complete"])
         self.write("feature.py", "def answer():\n    return 6 * 7\n")
