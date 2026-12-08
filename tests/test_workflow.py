@@ -360,6 +360,126 @@ class ExampleTest(unittest.TestCase):
             self.cli("status", "example", cwd=worktree, code=2)
             self.git("worktree", "remove", str(worktree))
 
+    def test_decisions_guard_edits_and_restart_preserves_old_run(self):
+        self.init("--scope", "feature.py", "--require-knowledge", "--risk", "isolation")
+        base = self.git("rev-parse", "HEAD")
+        self.cli("decision", "example", "behavior", "--question", "Keep the default result?")
+        self.cli("guard-edit", "example", "feature.py", code=2)
+        self.assertEqual(self.snapshot()["stage"], "requirements")
+        self.cli("decision", "example", "behavior", "--answer", "Keep the agreed result.")
+        self.cli("guard-edit", "example", "feature.py")
+        self.cli("guard-edit", "example", "outside.py", code=2)
+        self.tdd("red", "--expect", "AssertionError: 0 != 42")
+        queue = json.loads(self.cli("scenario-plan", "example").stdout)
+        self.assertEqual(queue, [{"scenario": "answer", "recorded": ["red"], "next": "green"}])
+        self.assertEqual(json.loads(self.cli("metrics", "example").stdout)["scenario_steps"], 1)
+        self.cli("scenario-reset", "example", "answer", "--reason", "Revise the test fixture.")
+        self.assertEqual(json.loads(self.cli("scenario-plan", "example").stdout)[0]["next"], "red")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--allow-empty", "--quiet", "-m", "later commit")
+        self.init("--restart-reason", "The specification has a new revision.")
+        restarted = self.snapshot()
+        self.assertEqual(restarted["base"], base)
+        self.assertEqual(restarted["scope"], ["feature.py"])
+        self.assertTrue(restarted["knowledge_required"])
+        self.assertIn("isolation", restarted["gates"])
+        records = json.loads(self.cli("history", "example").stdout)
+        self.assertEqual({item["action"] for item in records}, {"scenario", "decision", "restart"})
+        old = next(item for item in records if item["action"] == "scenario")
+        archived = json.loads(Path(old["file"]).read_text())
+        self.assertEqual(len(archived["state"]["scenarios"]["answer"]), 1)
+
+    def test_delivery_receipts_are_independent_and_bound_to_exact_commit(self):
+        base = self.git("rev-parse", "HEAD")
+        self.cli("start", "example", "--kind", "docs", "--spec", "design.md",
+                 "--require-ci", "linux checks")
+        self.cli("check", "example", "docs", "--", sys.executable, "-c", "assert True")
+        candidate = self.snapshot()["candidate"]
+        self.cli("review", "example", "--candidate", candidate, "--by", "reviewer",
+                 "--note", "Checked the documentation.")
+        self.git("add", "design.md", "test_feature.py")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "candidate")
+        commit = self.git("rev-parse", "HEAD")
+        args = ("audit", "example", "--commit", commit)
+        self.assertTrue(json.loads(self.cli(*args).stdout)["complete"])
+        self.assertFalse(json.loads(self.cli(*args, "--delivery", code=1).stdout)["complete"])
+        receipt = self.repo / ".git/sunai/example/ci.json"
+        payload = {"commit": base, "source": "https://example.com/runs/42",
+                   "checks": {"linux checks": "success"}}
+        receipt.write_text(json.dumps(payload))
+        record = ("delivery", "example", "--commit", commit, "--report", str(receipt))
+        self.cli(*record, code=2)
+        payload["commit"] = commit
+        payload["checks"]["linux checks"] = "cancelled"
+        receipt.write_text(json.dumps(payload))
+        self.cli(*record, code=1)
+        self.assertIn("cancelled", self.cli(*args, "--delivery", code=1).stdout)
+        payload["checks"]["linux checks"] = "success"
+        receipt.write_text(json.dumps(payload))
+        self.cli(*record)
+        self.assertTrue(json.loads(self.cli(*args, "--delivery").stdout)["complete"])
+        self.assertIn(commit, self.cli("render", "example", "--commit", commit).stdout)
+
+    def test_restart_cannot_drop_decisions_scope_or_configured_checks(self):
+        policy = {"lint": {"commands": [[sys.executable, "-c", "assert True"]]}}
+        self.write("checks.json", json.dumps(policy))
+        self.init("--scope", "feature.py", "--policy", "checks.json")
+        self.cli("decision", "example", "input", "--question", "Can callers pass an empty input?")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--allow-empty", "--quiet", "-m", "different base")
+        restart = ("start", "example", "--spec", "design.md", "--scenario", "answer",
+                   "--restart-reason", "Plan revision")
+        self.cli(*restart, "--base", "HEAD", code=2)
+        self.cli(*restart, "--scope", "outside.py", code=2)
+        self.write("checks.json", json.dumps({"test": policy["lint"]}))
+        self.cli(*restart, code=2)
+        self.write("checks.json", json.dumps({"lint": {"commands": [["true"]]}}))
+        self.cli(*restart, code=2)
+        self.write("checks.json", json.dumps(policy))
+        self.cli(*restart)
+        restarted = self.snapshot()
+        self.assertIn("lint", restarted["policy"]["gates"])
+        self.assertEqual(restarted["stage"], "requirements")
+        self.assertTrue(any("decision input" in item for item in restarted["pending"]))
+
+    def test_merge_preview_checks_fixed_refs_without_changing_worktree(self):
+        base = self.git("rev-parse", "HEAD")
+        self.write("feature.py", "def answer():\n    return 1\n")
+        self.git("add", "feature.py")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "source")
+        source = self.git("rev-parse", "HEAD")
+        preview = ("merge-check", "--source", source, "--target")
+        self.assertTrue(json.loads(self.cli(*preview, base).stdout)["clean"])
+        self.git("checkout", "--quiet", "--detach", base)
+        self.write("feature.py", "def answer():\n    return 2\n")
+        self.git("add", "feature.py")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "target")
+        target = self.git("rev-parse", "HEAD")
+        status = self.git("status", "--porcelain")
+        result = json.loads(self.cli(*preview, target, code=1).stdout)
+        self.assertEqual(result["merge_bases"], [base])
+        self.assertEqual(result["conflicts"], ["feature.py"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), target)
+        self.assertEqual(self.git("status", "--porcelain"), status)
+        self.git("config", "merge.renormalize", "true")
+        self.assertIn("renormalization", self.cli(*preview, target, code=2).stderr)
+
+    def test_existing_scenario_keeps_forward_evidence_separate_from_tdd(self):
+        self.init("--existing-scenario", "answer")
+        self.tdd("red", "--expect", "AssertionError", code=2)
+        forward = ("characterize", "example", "answer", "--by", "maintainer",
+                   "--note", "Existing behavior was confirmed in the base implementation.", "--",
+                   sys.executable, "-c", "from feature import answer; assert answer() == 0")
+        self.cli(*forward)
+        self.assertEqual(self.snapshot()["scenarios"]["answer"], [])
+        self.assertEqual(json.loads(self.cli("scenario-plan", "example").stdout)[0]["recorded"],
+                         ["forward"])
+        self.write("feature.py", "def answer():\n    return 0 * 2\n")
+        self.assertIn("characterize", " ".join(self.snapshot("audit", code=1)["pending"]))
+
 
 if __name__ == "__main__":
     unittest.main()

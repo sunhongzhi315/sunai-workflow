@@ -1,5 +1,6 @@
 import argparse
 from contextlib import suppress
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -10,10 +11,14 @@ import sys
 import tempfile
 import time
 
-from .policy import IDENTIFIER, environment_key, load_policy, normalize_scope, scope_report
+from .context import PHASES, load_context
+from .delivery import ci_problems, merge_preview, record_ci_receipt
+from .lifecycle import (STEPS, archive, current_stage, decision_problems, metrics,
+                        record_decision, render, reset_scenario, scenario_queue)
+from .policy import (IDENTIFIER, environment_key, load_policy, normalize_scope,
+                     outside_scope, scope_report)
 from .repository import Repository, Run, WorkflowError, command_environment, digest_file, fingerprint
 
-STEPS = ("red", "green", "refactor")
 RISKS = ("security", "compatibility", "integration", "isolation")
 BASE_GATES = ("test", "docs")
 EXTRA_GATES = ("lint", "build", *RISKS)
@@ -50,10 +55,13 @@ def parser_for_cli():
     tasks = parser.add_subparsers(dest="task", required=True)
     tasks.add_parser("doctor", help="inspect Git and this worktree without creating a run")
     profile_arguments(tasks.add_parser("classify", help="show the mode and required checks"))
+    context = tasks.add_parser("context", help="list or read the installed reference files for a phase")
+    context.add_argument("phase", choices=PHASES)
+    context.add_argument("--show", action="store_true", help="include reference file contents")
     start = tasks.add_parser("start", help="record a reviewed plan for a change")
     start.add_argument("change", type=slug)
     profile_arguments(start)
-    start.add_argument("--base", default="HEAD", help="Git commit or ref used for review")
+    start.add_argument("--base", help="Git commit or ref used for review, defaulting to the current base")
     start.add_argument("--spec", required=True, help="repository-relative plan and acceptance criteria")
     start.add_argument("--artifact", action="append", default=[], metavar="PATH",
                        help="freeze another reviewed file, such as a design; repeat as needed")
@@ -64,13 +72,25 @@ def parser_for_cli():
                        help="require a passing structured review receipt")
     start.add_argument("--require-knowledge", action="store_true",
                        help="require a knowledge decision at local completion")
+    start.add_argument("--require-ci", action="append", default=[], metavar="JOB",
+                       help="name a CI job required when auditing delivery; repeat as needed")
+    start.add_argument("--restart-reason", metavar="REASON",
+                       help="archive the previous run under this change and start a fresh plan")
     start.add_argument("--scenario", type=slug, action="append", default=[])
+    start.add_argument("--existing-scenario", type=slug, action="append", default=[],
+                       help="mark a declared scenario as tracking approved existing behavior")
     tdd = tasks.add_parser("tdd", help="record a scenario test run; put its argv after --")
     tdd.add_argument("change", type=slug)
     tdd.add_argument("scenario", type=slug)
     tdd.add_argument("step", choices=STEPS)
     tdd.add_argument("--expect", help="regular expression matching the intended red assertion")
     tdd.add_argument("--timeout", type=positive, default=300)
+    forward = tasks.add_parser("characterize", help="run a forward test for approved existing behavior")
+    forward.add_argument("change", type=slug)
+    forward.add_argument("scenario", type=slug)
+    forward.add_argument("--by", required=True, help="who approved treating this as existing behavior")
+    forward.add_argument("--note", required=True, help="why a historical red run is unavailable")
+    forward.add_argument("--timeout", type=positive, default=300)
     check = tasks.add_parser("check", help="run a check; put its argv after --")
     check.add_argument("change", type=slug)
     check.add_argument("gate", choices=(*BASE_GATES, *EXTRA_GATES))
@@ -91,14 +111,42 @@ def parser_for_cli():
     decision = knowledge.add_mutually_exclusive_group(required=True)
     decision.add_argument("--note", help="verified reusable finding and where it was recorded")
     decision.add_argument("--none", action="store_true", help="record that no durable update applies")
+    decide = tasks.add_parser("decision", help="record a private question or its agreed answer")
+    decide.add_argument("change", type=slug)
+    decide.add_argument("decision", type=slug)
+    choice = decide.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--question")
+    choice.add_argument("--answer")
+    reset = tasks.add_parser("scenario-reset", help="archive and reset a scenario for a fresh red run")
+    reset.add_argument("change", type=slug)
+    reset.add_argument("scenario", type=slug)
+    reset.add_argument("--reason", required=True)
+    tasks.add_parser("scenario-plan", help="show the next step for each scenario").add_argument("change", type=slug)
+    tasks.add_parser("history", help="list archived revisions in the current worktree").add_argument("change", type=slug)
+    tasks.add_parser("metrics", help="summarize recorded command work").add_argument("change", type=slug)
+    handoff = tasks.add_parser("render", help="render a Markdown handoff from the current audit")
+    handoff.add_argument("change", type=slug)
+    handoff.add_argument("--commit", help="verify the handoff against this commit")
+    handoff.add_argument("--format", choices=("markdown", "html"), default="markdown")
+    delivery = tasks.add_parser("delivery", help="import CI evidence for the exact audited commit")
+    delivery.add_argument("change", type=slug)
+    delivery.add_argument("--commit", required=True)
+    delivery.add_argument("--report", type=Path, required=True)
+    merge = tasks.add_parser("merge-check", help="preview merge conflicts for fixed Git refs")
+    merge.add_argument("--source", required=True)
+    merge.add_argument("--target", required=True)
     tasks.add_parser("status", help="show evidence and pending work").add_argument("change", type=slug)
     tasks.add_parser("plan", help="summarize configured checks and pending work").add_argument("change", type=slug)
     tasks.add_parser("scope", help="compare the candidate with the frozen base and scope").add_argument("change", type=slug)
+    edit = tasks.add_parser("guard-edit", help="check frozen inputs and the scope of requested edits")
+    edit.add_argument("change", type=slug)
+    edit.add_argument("paths", nargs="+")
     tasks.add_parser("pre-commit", help="guard the staged commit from a Git hook").add_argument("change", type=slug)
     tasks.add_parser("pre-push", help="audit the branch commits received on Git hook stdin").add_argument("change", type=slug)
     audit = tasks.add_parser("audit", help="check completion and optionally verify a commit")
     audit.add_argument("change", type=slug)
     audit.add_argument("--commit", help="commit or ref that must match the audited file snapshot")
+    audit.add_argument("--delivery", action="store_true", help="also verify CI evidence for --commit")
     return parser
 
 
@@ -118,21 +166,36 @@ def sorted_gates(gates):
 
 
 def start(repo, run, args):
-    if run.state_path.exists():
-        raise WorkflowError("change already exists; use status to resume")
+    prior = run.state_path.exists()
+    if prior and args.restart_reason is None:
+        raise WorkflowError("change already exists; use status to resume or supply --restart-reason")
+    if args.restart_reason is not None and (not prior or not args.restart_reason.strip()):
+        raise WorkflowError("a restart needs an existing change and a nonempty reason")
+    previous = run.load() if prior else {}
     if args.kind == "code" and not args.scenario:
         raise WorkflowError("supply at least one --scenario for a code change")
     if len(set(args.scenario)) != len(args.scenario):
         raise WorkflowError("scenario names must be unique")
+    if set(args.existing_scenario) - set(args.scenario):
+        raise WorkflowError("existing scenarios must also be declared with --scenario")
     spec = Path(args.spec).as_posix()
-    artifacts = [Path(path).as_posix() for path in args.artifact]
+    artifacts = [Path(path).as_posix() for path in args.artifact or previous.get("artifacts", {})]
     if spec in artifacts or len(set(artifacts)) != len(artifacts):
         raise WorkflowError("the spec and additional artifacts must be distinct files")
-    scope = sorted({normalize_scope(path) for path in args.scope})
+    scope = sorted({normalize_scope(path) for path in args.scope or previous.get("scope", [])})
+    base = repo.commit(args.base or previous.get("base", "HEAD"))
+    if prior and base != previous["base"]:
+        raise WorkflowError("use a new change ID to select a different audit base")
+    if outside_scope(scope, previous.get("scope", [])):
+        raise WorkflowError("use a new change ID to expand an approved file scope")
+    profile = classify(args)
+    modes = ("lite", "delta", "full")
+    profile["mode"] = max(profile["mode"], previous.get("mode", "lite"), key=modes.index)
+    profile["gates"] = sorted_gates(set(profile["gates"]) | set(previous.get("gates", [])))
     state = {
         "version": 1,
-        **classify(args),
-        "base": repo.commit(args.base),
+        **profile,
+        "base": base,
         "spec": spec,
         "spec_hash": repo.specification(spec),
         "artifacts": {path: repo.specification(path) for path in artifacts},
@@ -140,18 +203,33 @@ def start(repo, run, args):
         "checks": {},
         "review": None,
     }
+    if previous.get("decisions"):
+        state["decisions"] = previous["decisions"]
     if scope:
         state["scope"] = scope
-    if args.policy:
-        path = Path(args.policy).as_posix()
+    existing = set(args.existing_scenario) | (set(previous.get("existing_scenarios", [])) & set(args.scenario))
+    if existing:
+        state["existing_scenarios"] = sorted(existing)
+    policy_path = args.policy or previous.get("policy", {}).get("path")
+    if policy_path:
+        path = Path(policy_path).as_posix()
         if path == spec or path in artifacts:
             raise WorkflowError("the policy path must be separate from the spec and artifacts")
         state["policy"] = load_policy(repo, path)
+        if previous.get("policy") and state["policy"] != previous["policy"]:
+            raise WorkflowError("use a new change ID to revise the frozen check policy")
         state["gates"] = sorted_gates(set(state["gates"]) | state["policy"]["gates"].keys())
-    if args.require_review_receipt:
+    if args.require_review_receipt or previous.get("review_receipt_required"):
         state["review_receipt_required"] = True
-    if args.require_knowledge:
+    if args.require_knowledge or previous.get("knowledge_required"):
         state["knowledge_required"] = True
+    required_ci = set(args.require_ci) | set(previous.get("required_ci", []))
+    if required_ci:
+        if any(not job.strip() or not job.isprintable() for job in required_ci):
+            raise WorkflowError("required CI jobs need printable names")
+        state["required_ci"] = sorted(required_ci)
+    if prior:
+        archive(run, previous, args.restart_reason, "restart")
     run.save(state)
     print(json.dumps({"change": args.change, "runtime": str(run.directory),
                       "mode": state["mode"], "gates": state["gates"]}, indent=2))
@@ -186,6 +264,8 @@ def run_command(repo, run, command, timeout, target=None):
 
 
 def record_scenario(repo, run, state, args, command):
+    if args.scenario in state.get("existing_scenarios", []):
+        raise WorkflowError("use characterize for this approved existing scenario")
     history = state["scenarios"].get(args.scenario)
     if history is None:
         raise WorkflowError(f"scenario was not declared in the plan: {args.scenario}")
@@ -209,6 +289,21 @@ def record_scenario(repo, run, state, args, command):
     elif code:
         raise WorkflowError(f"{args.step} test returned exit code {code}")
     history.append(record)
+    run.save(state)
+
+
+def record_characterization(repo, run, state, args, command):
+    if args.scenario not in state.get("existing_scenarios", []):
+        raise WorkflowError("declare existing behavior when starting the change")
+    if not args.by.strip() or not args.note.strip():
+        raise WorkflowError("record who approved the existing behavior and why")
+    checks = state.setdefault("forward_checks", {})
+    checks.pop(args.scenario, None)
+    run.save(state)
+    record = run_command(repo, run, command, args.timeout)
+    if record["exit_code"] != 0:
+        raise WorkflowError(f"forward test returned exit code {record['exit_code']}")
+    checks[args.scenario] = {**record, "base": state["base"], "by": args.by, "note": args.note}
     run.save(state)
 
 
@@ -339,7 +434,7 @@ def frozen_input_problems(repo, state):
                 continue
         except WorkflowError:
             pass
-        problems.append(f"{kind} changed or missing: {path}; start the revised plan with a new change ID")
+        problems.append(f"{kind} changed or missing: {path}; approve the revision before restarting")
     return problems
 
 
@@ -357,15 +452,18 @@ def report(repo, run, state, commit=None):
     entries = repo.working_entries()
     candidate = fingerprint(entries)
     pending = frozen_input_problems(repo, state)
+    design_changed = bool(pending)
+    pending.extend(decision_problems(state))
     if state.get("scope"):
         pending.extend(scope_problems(scope_report(repo, state, entries)["outside"]))
-    for scenario, history in state["scenarios"].items():
-        if len(history) < len(STEPS):
-            pending.append(f"scenario {scenario}: run {STEPS[len(history)]}")
-        elif not all(intact_log(run, record) for record in history):
-            pending.append(f"scenario {scenario}: evidence missing or changed")
-        elif history[-1]["candidate"] != candidate:
+    for item in scenario_queue(state, candidate, lambda record: intact_log(run, record)):
+        scenario = item["scenario"]
+        if item["next"] == "reset":
+            pending.append(f"scenario {scenario}: evidence missing or changed; reset the scenario")
+        elif item["next"] == "refactor" and len(item["recorded"]) == len(STEPS):
             pending.append(f"scenario {scenario}: rerun refactor on the current candidate")
+        elif item["next"] is not None:
+            pending.append(f"scenario {scenario}: run {item['next']}")
     for gate in state["gates"]:
         record = state["checks"].get(gate)
         if not check_matches(run, record, candidate, policy_gates(state).get(gate)):
@@ -382,7 +480,8 @@ def report(repo, run, state, commit=None):
         pending.append("knowledge: record a decision for the current candidate")
     if commit and repo.committed_snapshot(commit) != candidate:
         pending.append("commit does not contain the exact audited working tree files")
-    result = {"complete": not pending, "candidate": candidate, "pending": pending, **state}
+    result = {"complete": not pending, "candidate": candidate, "pending": pending,
+              "stage": current_stage(state, pending, design_changed), **state}
     if commit:
         result["commit"] = commit
     return result
@@ -415,17 +514,26 @@ def main(argv=None):
         options, separator, command = argv[:index], True, argv[index + 1:]
     parser = parser_for_cli()
     args = parser.parse_args(options)
-    needs_command = args.task in ("check", "tdd")
+    needs_command = args.task in ("check", "tdd", "characterize")
     if needs_command and not command:
         parser.error("pass a command after --")
     if not needs_command and separator:
-        parser.error("only check and tdd accept a command after --")
+        parser.error("only check, tdd and characterize accept a command after --")
+    if args.task == "audit" and args.delivery and not args.commit:
+        parser.error("delivery audit requires --commit")
     if args.task == "classify":
         print(json.dumps(classify(args)))
         return 0
 
     try:
         repo = Repository()
+        if args.task == "context":
+            print(json.dumps(load_context(repo, args.phase, args.show), indent=2))
+            return 0
+        if args.task == "merge-check":
+            result = merge_preview(repo, args.source, args.target)
+            print(json.dumps(result, indent=2))
+            return int(not result["clean"])
         if args.task == "doctor":
             print(json.dumps({
                 "root": str(repo.root),
@@ -442,6 +550,32 @@ def main(argv=None):
                 start(repo, run, args)
                 return 0
             state = run.load()
+            if args.task == "guard-edit":
+                paths = [normalize_scope(path) for path in args.paths]
+                if any(path.endswith("/") for path in paths):
+                    raise WorkflowError("guard-edit requires exact file paths")
+                if any((repo.root / path).resolve() != repo.root / path for path in paths):
+                    raise WorkflowError("guard-edit cannot verify edits through symbolic links")
+                problems = frozen_input_problems(repo, state) + decision_problems(state)
+                problems.extend(scope_problems(outside_scope(paths, state.get("scope", []))))
+                if problems:
+                    raise WorkflowError("\n".join(problems))
+                return 0
+            if args.task == "history":
+                entries = []
+                for path in sorted((run.directory / "history").glob("*.json")):
+                    archived = json.loads(path.read_text(encoding="utf-8"))
+                    entries.append({key: archived[key] for key in ("action", "created", "reason")}
+                                   | {"file": str(path)})
+                print(json.dumps(sorted(entries, key=lambda item: item["created"]), indent=2))
+                return 0
+            if args.task == "metrics":
+                print(json.dumps(metrics(state), indent=2))
+                return 0
+            if args.task == "scenario-plan":
+                print(json.dumps(scenario_queue(state, repo.snapshot(),
+                                               lambda record: intact_log(run, record)), indent=2))
+                return 0
             if args.task == "scope":
                 scope = scope_report(repo, state, repo.working_entries())
                 print(json.dumps(scope, indent=2))
@@ -455,12 +589,28 @@ def main(argv=None):
             if args.task == "pre-push":
                 guard_branch_pushes(repo, run, state, sys.stdin)
                 return 0
-            if args.task in ("status", "audit", "plan"):
+            if args.task in ("status", "audit", "plan", "render", "delivery"):
                 ref = getattr(args, "commit", None)
                 result = report(repo, run, state, repo.commit(ref) if ref else None)
+                if args.task == "delivery":
+                    problems = record_ci_receipt(run, state, result, args.report)
+                    print(json.dumps({"complete": not problems, "commit": result["commit"],
+                                      "pending": problems}, indent=2))
+                    return int(bool(problems))
+                if args.task == "render":
+                    content = render(args.change, result)
+                    if args.format == "html":
+                        content = ("<!doctype html><meta charset=\"utf-8\">"
+                                   "<title>SunAI handoff</title><pre>" + escape(content) + "</pre>")
+                    print(content)
+                    return 0
+                if args.task == "audit" and args.delivery:
+                    problems = ci_problems(state, result["candidate"], result["commit"])
+                    result["pending"].extend(problems)
+                    result["complete"] = result["complete"] and not problems
                 if args.task == "plan":
                     result = {key: result[key] for key in ("mode", "base", "spec", "gates",
-                                                           "candidate", "pending", "complete")}
+                                                           "candidate", "pending", "complete", "stage")}
                     result["configured_gates"] = list(policy_gates(state))
                     result["scenario_ids"] = list(state["scenarios"])
                 print(json.dumps(result, indent=2))
@@ -470,12 +620,18 @@ def main(argv=None):
                 raise WorkflowError("\n".join(problems))
             if args.task == "tdd":
                 record_scenario(repo, run, state, args, command)
+            elif args.task == "characterize":
+                record_characterization(repo, run, state, args, command)
             elif args.task == "check":
                 record_check(repo, run, state, args, command)
             elif args.task == "verify":
                 verify_policy(repo, run, state, args)
             elif args.task == "knowledge":
                 record_knowledge(repo, run, state, args)
+            elif args.task == "decision":
+                record_decision(run, state, args)
+            elif args.task == "scenario-reset":
+                reset_scenario(run, state, args.scenario, args.reason)
             else:
                 record_review(repo, run, state, args)
     except KeyboardInterrupt:

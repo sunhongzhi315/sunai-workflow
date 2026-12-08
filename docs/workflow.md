@@ -12,6 +12,9 @@ to `.sunai/`. Adapt the installed `.sunai/templates/AGENTS.md` to the project's
 existing instructions. Open a new coding session in that worktree and use
 `sunai-workflow` for requirement or development requests. To update the bundle,
 reconcile any changed local files that the installer reports, then run it again.
+Use the [reviewer](../templates/roles/reviewer.md) and
+[verification triage](../templates/roles/verification-triage.md) templates for
+separate review and failure investigation assignments.
 
 ## Stage guide
 
@@ -51,8 +54,8 @@ sunai start scoped-read --files 8 --modules 2 --risk isolation \
 
 The example assumes those files have been drafted and reviewed. Update the task
 checklist as work progresses. If an approved spec or frozen design changes,
-approve the revision and start it with a new change ID such as `scoped-read-v2`.
-`sunai status` shows the recorded checks, scenario
+approve the revision and start it again with `--restart-reason` to archive
+the previous run. `sunai status` shows the recorded checks, scenario
 progress and stale evidence. Complete the applicable tests and independent
 review, then use `sunai audit`. For delivery, check the committed contents
 with `sunai audit scoped-read --commit HEAD`.
@@ -64,3 +67,5 @@ environment and GitHub permissions.
 
 See [executable checks and hooks](automation.md) to freeze a check policy,
 restrict the candidate, import a review receipt or audit outgoing Git branches.
+See [lifecycle and delivery receipts](lifecycle.md) for recovery, context,
+decisions, traceability and fixed-commit merge checks.

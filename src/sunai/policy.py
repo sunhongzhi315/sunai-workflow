@@ -51,15 +51,19 @@ def normalize_scope(value):
     return path.as_posix() + ("/" if value.endswith("/") else "")
 
 
+def outside_scope(paths, allowed):
+    return [path for path in paths if allowed and not any(
+        path.startswith(rule) if rule.endswith("/") else path == rule for rule in allowed
+    )]
+
+
 def scope_report(repo, state, entries):
     before = {name: (mode, oid) for name, mode, oid in repo.tree_entries(state["base"])}
     after = {name: (mode, oid) for name, mode, oid in entries}
     paths = sorted(os.fsdecode(name) for name in before.keys() | after.keys()
                    if before.get(name) != after.get(name))
     allowed = state.get("scope", [])
-    outside = [path for path in paths if allowed and not any(
-        path.startswith(rule) if rule.endswith("/") else path == rule for rule in allowed
-    )]
+    outside = outside_scope(paths, allowed)
     return {"base": state["base"], "allowed": allowed, "paths": paths, "outside": outside}
 
 

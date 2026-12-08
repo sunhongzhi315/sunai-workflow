@@ -47,4 +47,6 @@ python3 scripts/install_workflow.py /path/to/your/git-worktree
 
 需要自动化时，可以冻结项目检查配置，限制候选文件范围，导入评审回执，或启用提交和推送前检查。见[执行脚本与 Git Hooks](docs/automation.md)。
 
+需要恢复运行、按阶段加载规则、核验交付凭证或合并前检查时，见[工作流生命周期与交付凭证](docs/lifecycle.md)。
+
 命令说明和贡献方式见 [English README](README.md)。

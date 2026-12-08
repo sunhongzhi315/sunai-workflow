@@ -18,8 +18,12 @@ def digest_file(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def git_result(*args, cwd=None):
+    return subprocess.run(["git", "--no-replace-objects", *args], cwd=cwd, capture_output=True)
+
+
 def git(*args, cwd=None):
-    result = subprocess.run(["git", "--no-replace-objects", *args], cwd=cwd, capture_output=True)
+    result = git_result(*args, cwd=cwd)
     if result.returncode:
         detail = (result.stderr or result.stdout).decode(errors="replace").strip()
         raise WorkflowError(detail or f"git {args[0]} returned exit code {result.returncode}")
@@ -50,6 +54,9 @@ class Repository:
 
     def git(self, *args):
         return git(*args, cwd=self.root)
+
+    def git_result(self, *args):
+        return git_result(*args, cwd=self.root)
 
     def commit(self, ref):
         return self.git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()

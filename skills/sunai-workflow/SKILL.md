@@ -7,7 +7,8 @@ description: Route requirement analysis, implementation, review, or resumed deve
 
 Use the target worktree and its instructions. Shared rules and starters live in
 `.sunai/rules/` and `.sunai/templates/` after bundle installation. In the bundle
-repository they are under `rules/` and `templates/`.
+repository they are under `rules/` and `templates/`. Use `sunai context` to
+load the references for the current phase.
 
 1. Determine whether the user wants an assessment or an implementation. Inspect
    the request, agreed decisions, existing change, worktree, and scoped source
@@ -15,7 +16,8 @@ repository they are under `rules/` and `templates/`.
    `sunai doctor` for a read-only preflight. Keep a read-only request at assessment.
 2. Use `sunai classify` with the real change size, modules, owners and contract
    risks. Review unanswered acceptance questions with
-   [requirements review](../sunai-requirements-review/SKILL.md).
+   [requirements review](../sunai-requirements-review/SKILL.md). Record agreed
+   answers when the run has blocking decisions.
 
 | Mode | Route before implementation |
 | --- | --- |
@@ -29,6 +31,8 @@ repository they are under `rules/` and `templates/`.
    Reuse an existing run using `sunai status`. Pass a fixed review base if the
    branch already contains commits for the change. Use `--scope` to record the
    agreed file boundaries and `--policy` to freeze any configured project checks.
+   If the user approves a revision to the plan, restart the same change with
+   `--restart-reason` to archive the earlier evidence.
 4. Apply [scenario TDD](../sunai-tdd-implement/SKILL.md), with the project's
    focused or full checks and applicable risk gates. Run the frozen check
    policy with `sunai verify`, or record project commands with `sunai check`. Add
@@ -43,3 +47,4 @@ repository they are under `rules/` and `templates/`.
    [PR review](../sunai-pull-request-review/SKILL.md) for authorized external
    work. Use [merge review](../sunai-merge-review/SKILL.md) when asked for merge
    readiness. Local audit and remote verification have separate evidence.
+   Use a fixed-commit CI receipt where delivery requires published checks.

@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -5,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -71,6 +74,55 @@ class WorkflowBundleTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("Validated", result.stdout)
+
+    def test_installed_context_lists_only_the_selected_phase(self):
+        self.install()
+        self.assertTrue((self.target / ".sunai/rules/stages.json").is_file())
+        env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
+        command = [sys.executable, "-m", "sunai", "context", "implement", "--show"]
+        result = subprocess.run(command, cwd=self.target, env=env, text=True,
+                                capture_output=True, check=True)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["phase"], "implement")
+        files = {item["path"]: item for item in payload["files"]}
+        self.assertIn(".sunai/rules/testing.md", files)
+        self.assertIn(".agents/skills/sunai-tdd-implement/SKILL.md", files)
+        self.assertNotIn(".sunai/rules/git.md", files)
+        self.assertTrue(all(item["text"] and len(item["sha256"]) == 64 for item in files.values()))
+        private_file = self.target / ".git/private-context"
+        private_file.write_text("private fixture")
+        testing = self.target / ".sunai/rules/testing.md"
+        testing.unlink()
+        testing.symlink_to(private_file)
+        result = subprocess.run(command, cwd=self.target, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("private fixture", result.stdout)
+
+    def test_traceability_rejects_uncovered_requirements(self):
+        script = runpy.run_path(str(REPO / "scripts/check_traceability.py"))
+        matrix = {
+            "requirements": ["input", "failure"],
+            "scenarios": [{"id": "empty", "covers": ["input"], "verification": "test_empty"}],
+        }
+        with self.assertRaisesRegex(ValueError, "without scenarios: failure"):
+            script["check"](matrix)
+        matrix["scenarios"].append({"id": "denied", "covers": ["failure"], "verification": "test_denied"})
+        self.assertEqual(script["check"](matrix), (2, 2))
+
+    def test_github_receipt_requires_push_run_on_exact_commit(self):
+        script = runpy.run_path(str(REPO / "scripts/github_ci_receipt.py"))
+        commit = "a" * 40
+        data = {"event": "pull_request", "headSha": commit,
+                "url": "https://github.com/example/project/actions/runs/42",
+                "jobs": [{"name": "checks", "conclusion": "success"}]}
+        with patch("subprocess.run") as run:
+            run.return_value.stdout = json.dumps(data)
+            with self.assertRaisesRegex(ValueError, "push-triggered"):
+                script["receipt"]("example/project", "42", commit)
+            data["event"] = "push"
+            run.return_value.stdout = json.dumps(data)
+            self.assertEqual(script["receipt"]("example/project", "42", commit)["checks"],
+                             {"checks": "success"})
 
 
 if __name__ == "__main__":

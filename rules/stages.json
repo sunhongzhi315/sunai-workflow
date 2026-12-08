@@ -1,0 +1,30 @@
+{
+  "discover": {
+    "rules": ["core.md", "project-standards.md"],
+    "skills": ["sunai-source-analysis"]
+  },
+  "requirements": {
+    "rules": ["core.md"],
+    "skills": ["sunai-requirements-review"]
+  },
+  "design": {
+    "rules": ["core.md", "design-conformance.md", "security.md"],
+    "skills": ["sunai-technical-design", "sunai-design-review"]
+  },
+  "implement": {
+    "rules": ["coding.md", "testing.md", "security.md"],
+    "skills": ["sunai-tdd-implement"]
+  },
+  "review": {
+    "rules": ["review-tooling.md", "design-conformance.md"],
+    "skills": ["sunai-review-suite"]
+  },
+  "local-complete": {
+    "rules": ["core.md", "testing.md", "review-tooling.md"],
+    "skills": ["sunai-knowledge-capture"]
+  },
+  "delivery": {
+    "rules": ["git.md", "security.md"],
+    "skills": ["sunai-github-delivery", "sunai-merge-review"]
+  }
+}

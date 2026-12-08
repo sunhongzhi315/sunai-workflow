@@ -53,8 +53,8 @@ See the [review drift demo](examples/review-drift.md) for the walkthrough.
    checked.
 6. Run `sunai audit empty-input`. If the code changes, refresh the listed
    checks, rerun each scenario's refactor step against the final files, and
-   review the updated diff. If the acceptance criteria change, use a new change ID
-   for the revised plan.
+   review the updated diff. If the acceptance criteria change, restart the
+   accepted plan with `--restart-reason` to archive the previous run.
 
 Use `sunai --help` and `sunai <command> --help` for the full CLI reference.
 See [the runnable example](examples/quickstart.sh) for the complete sequence.
@@ -116,6 +116,8 @@ the checks at each stage.
 
 Use [executable checks and hooks](docs/automation.md) to freeze project commands
 and candidate scope, require review receipts, or guard Git operations.
+Use the [lifecycle guide](docs/lifecycle.md) for run recovery, phase references,
+traceability and CI delivery receipts.
 
 ## Contribute
 

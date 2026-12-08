@@ -29,7 +29,9 @@ def install(target):
     conflicts = []
     for folder, base in DESTINATIONS.items():
         source = BUNDLE / folder
-        for item in sorted(source.rglob("*.md")):
+        allowed = {".md", ".json"} if folder == "rules" else {".md"}
+        for item in sorted(path for path in source.rglob("*")
+                           if path.is_file() and path.suffix in allowed):
             relative = base / item.relative_to(source)
             destination = target / relative
             if any(path.is_symlink() for path in (destination, *destination.parents)
