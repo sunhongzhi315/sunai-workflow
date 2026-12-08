@@ -13,16 +13,11 @@ delivered.
 
 ## Try it in a temporary repository
 
-You need Python 3.11+, Git 2.31+, and macOS or Linux. The CLI uses the Python
-standard library at runtime.
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/),
+Python 3.11+, and Git 2.31+ on macOS or Linux.
 
 ```sh
-git clone https://github.com/sunhongzhi315/sunai-workflow.git
-cd sunai-workflow
-python3 -m venv .venv
-. .venv/bin/activate
-python3 -m pip install --no-deps .
-sh examples/quickstart.sh
+uvx --from https://github.com/sunhongzhi315/sunai-workflow/releases/download/v0.2.0/sunai_workflow-0.2.0-py3-none-any.whl sunai demo
 ```
 
 The example creates a disposable Git repository, records a failing test for a
@@ -30,6 +25,28 @@ small Python function, fixes it, and audits the reviewed commit. It then
 changes one line to show why the old evidence no longer applies and restores
 the reviewed file. The final JSON contains `"complete": true`.
 See the [review drift demo](examples/review-drift.md) for the walkthrough.
+
+## Add SunAI to an existing project
+
+Run this from your project's Git worktree.
+
+```sh
+uvx --from https://github.com/sunhongzhi315/sunai-workflow/releases/download/v0.2.0/sunai_workflow-0.2.0-py3-none-any.whl sunai init
+```
+
+SunAI installs skills in `.agents/skills/` and rules and templates in
+`.sunai/`. It reports conflicts before copying files. Add the relevant
+instructions from `.sunai/templates/AGENTS.md` to your project instructions.
+
+Install the CLI once to use `sunai` in future sessions and let coding agents
+run it directly.
+
+```sh
+uv tool install https://github.com/sunhongzhi315/sunai-workflow/releases/download/v0.2.0/sunai_workflow-0.2.0-py3-none-any.whl
+```
+
+If uv reports that its tool directory is outside `PATH`, run
+`uv tool update-shell` and open a new shell.
 
 ## Use it in another project
 
@@ -99,20 +116,9 @@ each selected gate.
   that ran on the PR commit. Record any finding worth reusing in the
   relevant project documentation.
 
-### Use with a coding agent
-
-Install the full bundle from this checkout into the project you want to use
-with a coding agent.
-
-```sh
-python3 scripts/install_workflow.py /path/to/your/git-worktree
-```
-
-Then incorporate `.sunai/templates/AGENTS.md` into your project's instructions.
-The bundle installs the [workflow entry and stage skills](skills/),
-[shared rules](rules/) and [change templates](templates/). See the
-[workflow guide](docs/workflow.md) for the lite, delta and full routes and
-the checks at each stage.
+The bundle includes [workflow skills](skills/), [shared rules](rules/) and
+[change templates](templates/). See the [workflow guide](docs/workflow.md)
+for the lite, delta and full routes and their checks.
 
 Use [executable checks and hooks](docs/automation.md) to freeze project commands
 and candidate scope, require review receipts, or guard Git operations.

@@ -1,13 +1,25 @@
 #!/bin/sh
 set -eu
 
+run_sunai() {
+    if [ -n "${SUNAI_DEMO_PYTHON:-}" ]; then
+        "$SUNAI_DEMO_PYTHON" -m sunai "$@"
+    else
+        sunai "$@"
+    fi
+}
+
+python=${SUNAI_DEMO_PYTHON:-python3}
 example_dir=$(mktemp -d)
 trap 'rm -rf "$example_dir"' EXIT
 cd "$example_dir"
-git init -q
+git init --template= -q
 git config --local user.name "sunai example"
 git config --local user.email "example@example.com"
 git config --local commit.gpgsign false
+git config --local core.hooksPath .git/no-hooks
+git config --local core.autocrlf false
+git config --local core.attributesFile /dev/null
 printf '__pycache__/\n' > .gitignore
 printf 'def average(values):\n    return sum(values) / len(values)\n' > example.py
 git add .gitignore example.py
@@ -19,7 +31,7 @@ cat > design.md <<'PLAN'
 Return zero for an empty list. Preserve the result for nonempty input.
 PLAN
 
-sunai start empty-input --spec design.md --scenario empty-list
+run_sunai start empty-input --spec design.md --scenario empty-list
 cat > test_example.py <<'TEST'
 import unittest
 
@@ -38,22 +50,22 @@ class AverageTest(unittest.TestCase):
         self.assertEqual(average([2, 4]), 3)
 TEST
 
-sunai tdd empty-input empty-list red --expect 'AssertionError: empty list raised' -- python3 -m unittest -v test_example
+run_sunai tdd empty-input empty-list red --expect 'AssertionError: empty list raised' -- "$python" -m unittest -v test_example
 printf 'def average(values):\n    if not values:\n        return 0\n    return sum(values) / len(values)\n' > example.py
-sunai tdd empty-input empty-list green -- python3 -m unittest -v test_example
+run_sunai tdd empty-input empty-list green -- "$python" -m unittest -v test_example
 printf 'def average(values):\n    return sum(values) / len(values) if values else 0\n' > example.py
-sunai tdd empty-input empty-list refactor -- python3 -m unittest -v test_example
-sunai check empty-input test -- python3 -m unittest discover -v
-candidate=$(sunai status empty-input | python3 -c 'import json, sys; print(json.load(sys.stdin)["candidate"])')
-sunai review empty-input --candidate "$candidate" --by example-reviewer \
+run_sunai tdd empty-input empty-list refactor -- "$python" -m unittest -v test_example
+run_sunai check empty-input test -- "$python" -m unittest discover -v
+candidate=$(run_sunai status empty-input | "$python" -c 'import json, sys; print(json.load(sys.stdin)["candidate"])')
+run_sunai review empty-input --candidate "$candidate" --by example-reviewer \
   --note "Example review of empty and nonempty inputs and the scoped diff."
 git add design.md example.py test_example.py
 git commit -qm "Handle empty input"
-sunai audit empty-input --commit HEAD >/dev/null
+run_sunai audit empty-input --commit HEAD >/dev/null
 printf '%s\n' 'Reviewed commit: audit passed.' >&2
 
 printf 'def average(values):\n    return sum(values) / len(values) if values else 1\n' > example.py
-if changed_report=$(sunai audit empty-input --commit HEAD); then
+if changed_report=$(run_sunai audit empty-input --commit HEAD); then
     printf '%s\n' 'Expected the audit to reject the edited file.' >&2
     exit 1
 else
@@ -62,7 +74,7 @@ else
         exit "$audit_code"
     fi
 fi
-printf '%s\n' "$changed_report" | python3 -c '
+printf '%s\n' "$changed_report" | "$python" -c '
 import json
 import sys
 
@@ -76,4 +88,4 @@ for item in report["pending"]:
 
 git show HEAD:example.py > example.py
 printf '%s\n' 'Restored the reviewed file. Running the final audit.' >&2
-sunai audit empty-input --commit HEAD
+run_sunai audit empty-input --commit HEAD

@@ -8,22 +8,35 @@ SunAI Workflow 帮助维护者和编码助手把需求、测试、评审和 GitH
 
 ![已评审提交通过审计，改一行后被拦截，恢复文件后再次通过](assets/review-drift.gif)
 
-## 安装并运行示例
+## 一键运行演示
 
-需要 macOS 或 Linux、Python 3.11 及以上版本、Git 2.31 及以上版本。
+需要 macOS 或 Linux、Python 3.11+、Git 2.31+，以及 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
 
 ```sh
-git clone https://github.com/sunhongzhi315/sunai-workflow.git
-cd sunai-workflow
-python3 -m venv .venv
-. .venv/bin/activate
-python3 -m pip install --no-deps .
-sh examples/quickstart.sh
+uvx --from https://github.com/sunhongzhi315/sunai-workflow/releases/download/v0.2.0/sunai_workflow-0.2.0-py3-none-any.whl sunai demo
 ```
 
 示例在临时仓库中完成测试、评审和提交核验，再故意改一行代码，展示旧证据如何失效。恢复已评审文件后，最后输出 `"complete": true`。详见[评审后改了一行的演示](examples/review-drift.md)。
 
-## 在自己的项目中使用
+## 接入自己的项目
+
+在目标项目的 Git 工作树内执行。
+
+```sh
+uvx --from https://github.com/sunhongzhi315/sunai-workflow/releases/download/v0.2.0/sunai_workflow-0.2.0-py3-none-any.whl sunai init
+```
+
+命令把技能装到 `.agents/skills/`，把规则和模板装到 `.sunai/`，遇到同路径内容冲突会先报错。把 `.sunai/templates/AGENTS.md` 中适用的说明合入项目规则即可。
+
+如果以后要直接运行 `sunai`，或让编码助手调用它，请把 CLI 安装到命令搜索路径。
+
+```sh
+uv tool install https://github.com/sunhongzhi315/sunai-workflow/releases/download/v0.2.0/sunai_workflow-0.2.0-py3-none-any.whl
+```
+
+如果 uv 提示工具目录未加入 `PATH`，运行 `uv tool update-shell` 后重新打开终端。
+
+## 用工作流完成一次变更
 
 1. 用 `sunai doctor` 检查当前工作树和 Git。用 `sunai classify` 根据变更规模、负责人、契约变化及是否独立发布选择 `lite`、`delta` 或 `full`。按需加上安全、兼容或集成风险。
 2. 把计划和验收标准写入仓库。运行 `sunai start`，通过 `--spec` 指定计划文件，并用 `--scenario` 声明测试场景。
@@ -33,15 +46,7 @@ sh examples/quickstart.sh
 
 运行记录和日志保存在当前工作树的 Git 元数据目录。候选哈希覆盖 Git 可见的工作区文件，包括还未暂存的新文件。Git 忽略的文件、环境变量和外部依赖需要由项目测试或 GitHub CI 另外验证。
 
-## 给编码助手安装完整工作流
-
-从 SunAI Workflow 的仓库目录运行安装脚本，参数使用目标 Git 仓库的根目录。
-
-```sh
-python3 scripts/install_workflow.py /path/to/your/git-worktree
-```
-
-安装后，把 `.sunai/templates/AGENTS.md` 中适用的说明合入项目规则。工作流按变更分 Lite、Delta、Full 三档，分别使用对应的需求、设计、任务、测试、评审和交付技能。工作流包同时提供 [Skills](skills/)、[共享规则](rules/) 和 [变更模板](templates/)。
+工作流按变更分 Lite、Delta、Full 三档，分别使用对应的需求、设计、任务、测试、评审和交付技能。工作流包同时提供 [Skills](skills/)、[共享规则](rules/) 和 [变更模板](templates/)。
 
 `sunai start` 可以用 `--artifact` 冻结评审通过的提案和设计文件。需要验证数据或权限隔离时，用 `--risk isolation` 加入对应检查。完整阶段、职责和示例见[工作流指南](docs/workflow.md)。
 

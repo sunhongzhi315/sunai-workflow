@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+from .bundle import git_root, install, run_demo
 from .context import PHASES, load_context
 from .delivery import ci_problems, merge_preview, record_ci_receipt
 from .lifecycle import (STEPS, archive, current_stage, decision_problems, metrics,
@@ -53,6 +54,10 @@ def profile_arguments(parser):
 def parser_for_cli():
     parser = argparse.ArgumentParser(prog="sunai", description="Plan and verify a development change.")
     tasks = parser.add_subparsers(dest="task", required=True)
+    tasks.add_parser("demo", help="run the complete example in a temporary Git repository")
+    initialize = tasks.add_parser("init", help="install skills, rules and templates into a Git worktree")
+    initialize.add_argument("path", nargs="?", default=Path("."), type=Path,
+                            help="a directory in the target worktree, defaulting to this directory")
     tasks.add_parser("doctor", help="inspect Git and this worktree without creating a run")
     profile_arguments(tasks.add_parser("classify", help="show the mode and required checks"))
     context = tasks.add_parser("context", help="list or read the installed reference files for a phase")
@@ -526,6 +531,11 @@ def main(argv=None):
         return 0
 
     try:
+        if args.task == "demo":
+            return run_demo()
+        if args.task == "init":
+            install(git_root(args.path.expanduser().resolve()))
+            return 0
         repo = Repository()
         if args.task == "context":
             print(json.dumps(load_context(repo, args.phase, args.show), indent=2))

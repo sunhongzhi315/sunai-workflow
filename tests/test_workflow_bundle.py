@@ -28,6 +28,54 @@ class WorkflowBundleTest(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result
 
+    def cli(self, *args, cwd=None, env=None):
+        return subprocess.run(
+            [sys.executable, "-m", "sunai", *args], cwd=cwd or self.target,
+            env=env, capture_output=True, text=True,
+        )
+
+    def test_cli_init_uses_the_worktree_and_preserves_project_instructions(self):
+        guides = self.target / "AGENTS.md"
+        guides.write_text("# Existing project instructions\n")
+        subfolder = self.target / "src"
+        subfolder.mkdir()
+        result = self.cli("init", cwd=subfolder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.target / ".agents/skills/sunai-workflow/SKILL.md").is_file())
+        self.assertTrue((self.target / ".sunai/rules/stages.json").is_file())
+        self.assertTrue((self.target / ".sunai/templates/AGENTS.md").is_file())
+        self.assertIn(".sunai/templates/AGENTS.md", result.stdout)
+        self.assertEqual(guides.read_text(), "# Existing project instructions\n")
+        rerun = self.cli("init", str(self.target))
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("Installed 0 file(s)", rerun.stdout)
+
+    def test_cli_init_reports_conflicts_before_writing(self):
+        guides = self.target / ".sunai/rules/core.md"
+        guides.parent.mkdir(parents=True)
+        guides.write_text("# Local rule\n")
+        result = self.cli("init")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(".sunai/rules/core.md", result.stderr)
+        self.assertEqual(guides.read_text(), "# Local rule\n")
+        self.assertFalse((self.target / ".agents").exists())
+
+    def test_cli_demo_uses_a_disposable_repository(self):
+        with tempfile.TemporaryDirectory() as outside:
+            env = dict(os.environ, GIT_DIR=str(self.target / ".git"),
+                       GIT_WORK_TREE=str(self.target))
+            result = self.cli("demo", cwd=outside, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertFalse(list(Path(outside).iterdir()))
+        self.assertIn("Reviewed commit: audit passed.", result.stderr)
+        self.assertIn("Edited file: audit blocked.", result.stderr)
+        final_audit = result.stdout[result.stdout.rfind("\n{"):]
+        self.assertTrue(json.loads(final_audit)["complete"])
+        self.assertEqual(set(self.target.iterdir()), {self.target / ".git"})
+        head = subprocess.run(["git", "-C", str(self.target), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True)
+        self.assertNotEqual(head.returncode, 0, head.stdout)
+
     def test_installed_entry_links_and_own_rules(self):
         user_rules = self.target / "AGENTS.md"
         user_rules.write_text("# Existing project rules\n")

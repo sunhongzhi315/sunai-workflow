@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sunai-workflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "A Git-friendly development workflow for humans and coding agents"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,5 +20,24 @@ classifiers = [
 [project.scripts]
 sunai = "sunai.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = [
+    "sunai",
+    "sunai._bundle.examples",
+    "sunai._bundle.rules",
+    "sunai._bundle.skills",
+    "sunai._bundle.templates",
+]
+
+[tool.setuptools.package-dir]
+sunai = "src/sunai"
+"sunai._bundle.examples" = "examples"
+"sunai._bundle.rules" = "rules"
+"sunai._bundle.skills" = "skills"
+"sunai._bundle.templates" = "templates"
+
+[tool.setuptools.package-data]
+"sunai._bundle.examples" = ["quickstart.sh"]
+"sunai._bundle.rules" = ["*.md", "*.json"]
+"sunai._bundle.skills" = ["*/SKILL.md"]
+"sunai._bundle.templates" = ["*.md", "*/*.md"]

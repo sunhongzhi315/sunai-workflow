@@ -10,10 +10,10 @@ and run the example command below.
 
 ## 如何运行
 
-在安装了 SunAI 的环境中，从工程根目录运行以下命令。
+安装 SunAI 后，可以在任意目录运行以下命令。
 
 ```sh
-sh examples/quickstart.sh
+sunai demo
 ```
 
 脚本在临时 Git 仓库中运行。它依次记录失败测试、修复后的测试、重构后的测试和评审，再执行 `sunai audit empty-input --commit HEAD`。
