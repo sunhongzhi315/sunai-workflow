@@ -33,4 +33,16 @@ sh examples/quickstart.sh
 
 运行记录和日志保存在当前工作树的 Git 元数据目录。候选哈希覆盖 Git 可见的工作区文件，包括还未暂存的新文件。Git 忽略的文件、环境变量和外部依赖需要由项目测试或 GitHub CI 另外验证。
 
-命令示例、适用范围和贡献方式见 [English README](README.md)。编码助手可以使用仓库附带的 [SunAI Workflow 技能](skills/sunai-workflow)。
+## 给编码助手安装完整工作流
+
+从 SunAI Workflow 的仓库目录运行安装脚本，参数使用目标 Git 仓库的根目录。
+
+```sh
+python3 scripts/install_workflow.py /path/to/your/git-worktree
+```
+
+安装后，把 `.sunai/templates/AGENTS.md` 中适用的说明合入项目规则。工作流按变更分 Lite、Delta、Full 三档，分别使用对应的需求、设计、任务、测试、评审和交付技能。工作流包同时提供 [Skills](skills/)、[共享规则](rules/) 和 [变更模板](templates/)。
+
+`sunai start` 可以用 `--artifact` 冻结评审通过的提案和设计文件。需要验证数据或权限隔离时，用 `--risk isolation` 加入对应检查。完整阶段、职责和示例见[工作流指南](docs/workflow.md)。
+
+命令说明和贡献方式见 [English README](README.md)。

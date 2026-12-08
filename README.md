@@ -38,7 +38,8 @@ See the [review drift demo](examples/review-drift.md) for the walkthrough.
    Add `--contract`, `--migration`, `--architecture`, or `--release` when they apply.
 2. Write the plan and acceptance criteria in a file in the project. From the
    worktree, run `sunai start empty-input --spec design.md --scenario empty-list`.
-   Repeat `--scenario` for each behavior to test. Use `--kind docs` for a
+   Repeat `--scenario` for each behavior to test and `--artifact` for each
+   additional frozen design file. Use `--kind docs` for a
    documentation change and run a documentation check through the `docs` gate.
 3. Run `sunai tdd` for red, green, and refactor with the same test command.
    Red requires a failed test whose log matches the intended assertion. Pass
@@ -52,8 +53,8 @@ See the [review drift demo](examples/review-drift.md) for the walkthrough.
    checked.
 6. Run `sunai audit empty-input`. If the code changes, refresh the listed
    checks, rerun each scenario's refactor step against the final files, and
-   review the updated diff. If the acceptance criteria change, start a new run
-   with the revised plan.
+   review the updated diff. If the acceptance criteria change, use a new change ID
+   for the revised plan.
 
 Use `sunai --help` and `sunai <command> --help` for the full CLI reference.
 See [the runnable example](examples/quickstart.sh) for the complete sequence.
@@ -67,8 +68,8 @@ See [the runnable example](examples/quickstart.sh) for the complete sequence.
 | Full | Multiple owners, a public contract change, a migration, an architectural change, or an independent release | Review the design and define ownership, compatibility, rollout, and rollback where applicable |
 
 The classification uses the profile you supply. Risk checks are independent
-of the mode. Add `--risk security`, `--risk compatibility`, or
-`--risk integration` at start and run an appropriate project command for
+of the mode. Add `--risk security`, `--risk compatibility`,
+`--risk integration`, or `--risk isolation` at start and run a project command for
 each selected gate.
 
 ### Understand the evidence
@@ -100,10 +101,18 @@ each selected gate.
 
 ### Use with a coding agent
 
-Copy [the skill](skills/sunai-workflow) into your agent's skill directory.
-For Codex in a project, from the project root create `.agents/skills/` and
-copy the whole `sunai-workflow` folder there. Install the CLI into an
-environment available to the agent.
+Install the full bundle from this checkout into the project you want to use
+with a coding agent.
+
+```sh
+python3 scripts/install_workflow.py /path/to/your/git-worktree
+```
+
+Then incorporate `.sunai/templates/AGENTS.md` into your project's instructions.
+The bundle installs the [workflow entry and stage skills](skills/),
+[shared rules](rules/) and [change templates](templates/). See the
+[workflow guide](docs/workflow.md) for the lite, delta and full routes and
+the checks at each stage.
 
 ## Contribute
 

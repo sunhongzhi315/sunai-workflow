@@ -76,6 +76,23 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(json.loads(self.cli(*base, "--release").stdout)["mode"],
                          "full")
 
+    def test_start_freezes_additional_design_artifacts(self):
+        self.write("architecture.md", "# Boundary\nKeep the caller contract stable.\n")
+        self.write("proposal.md", "# Proposal\nHandle empty input.\n")
+        self.init("--modules", "2", "--artifact", "architecture.md", "--artifact",
+                  "proposal.md", "--risk", "isolation")
+        report = self.snapshot()
+        self.assertEqual(report["mode"], "delta")
+        self.assertEqual(report["gates"], ["test", "isolation"])
+        self.assertEqual(set(report["artifacts"]), {"architecture.md", "proposal.md"})
+        self.write("architecture.md", "# Changed boundary\n")
+        pending = self.snapshot("audit", code=1)["pending"]
+        self.assertTrue(any("architecture.md" in message for message in pending))
+        self.cli("check", "example", "test", "--", *self.test_command, code=2)
+        (self.repo / "proposal.md").unlink()
+        pending = self.snapshot("audit", code=1)["pending"]
+        self.assertTrue(any("proposal.md" in message for message in pending))
+
     def test_doctor_reports_worktree(self):
         status = json.loads(self.cli("doctor").stdout)
         self.assertEqual(status["root"], str(self.repo.resolve()))

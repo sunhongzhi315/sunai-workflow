@@ -13,7 +13,7 @@ import time
 from .repository import Repository, Run, WorkflowError, digest_file
 
 STEPS = ("red", "green", "refactor")
-RISKS = ("security", "compatibility", "integration")
+RISKS = ("security", "compatibility", "integration", "isolation")
 BASE_GATES = ("test", "docs")
 EXTRA_GATES = ("lint", "build", *RISKS)
 
@@ -54,6 +54,8 @@ def parser_for_cli():
     profile_arguments(start)
     start.add_argument("--base", default="HEAD", help="Git commit or ref used for review")
     start.add_argument("--spec", required=True, help="repository-relative plan and acceptance criteria")
+    start.add_argument("--artifact", action="append", default=[], metavar="PATH",
+                       help="freeze another reviewed file, such as a design; repeat as needed")
     start.add_argument("--scenario", type=slug, action="append", default=[])
     tdd = tasks.add_parser("tdd", help="record a scenario test run; put its argv after --")
     tdd.add_argument("change", type=slug)
@@ -95,12 +97,17 @@ def start(repo, run, args):
         raise WorkflowError("supply at least one --scenario for a code change")
     if len(set(args.scenario)) != len(args.scenario):
         raise WorkflowError("scenario names must be unique")
+    spec = Path(args.spec).as_posix()
+    artifacts = [Path(path).as_posix() for path in args.artifact]
+    if spec in artifacts or len(set(artifacts)) != len(artifacts):
+        raise WorkflowError("the spec and additional artifacts must be distinct files")
     state = {
         "version": 1,
         **classify(args),
         "base": repo.commit(args.base),
-        "spec": args.spec,
-        "spec_hash": repo.specification(args.spec),
+        "spec": spec,
+        "spec_hash": repo.specification(spec),
+        "artifacts": {path: repo.specification(path) for path in artifacts},
         "scenarios": {scenario: [] for scenario in args.scenario},
         "checks": {},
         "review": None,
@@ -187,18 +194,24 @@ def intact_log(run, record):
     return path.is_file() and digest_file(path) == record["log_hash"]
 
 
-def spec_matches(repo, state):
-    try:
-        return repo.specification(state["spec"]) == state["spec_hash"]
-    except WorkflowError:
-        return False
+def frozen_input_problems(repo, state):
+    inputs = [("spec", state["spec"], state["spec_hash"])]
+    inputs.extend(("artifact", path, expected)
+                  for path, expected in state.get("artifacts", {}).items())
+    problems = []
+    for kind, path, expected in inputs:
+        try:
+            if repo.specification(path) == expected:
+                continue
+        except WorkflowError:
+            pass
+        problems.append(f"{kind} changed or missing: {path}; start the revised plan with a new change ID")
+    return problems
 
 
 def report(repo, run, state, commit=None):
     candidate = repo.snapshot()
-    pending = []
-    if not spec_matches(repo, state):
-        pending.append("spec changed or missing; start a new run for the revised plan")
+    pending = frozen_input_problems(repo, state)
     for scenario, history in state["scenarios"].items():
         if len(history) < len(STEPS):
             pending.append(f"scenario {scenario}: run {STEPS[len(history)]}")
@@ -260,8 +273,9 @@ def main(argv=None):
                 result = report(repo, run, state, repo.commit(ref) if ref else None)
                 print(json.dumps(result, indent=2))
                 return int(args.task == "audit" and not result["complete"])
-            if not spec_matches(repo, state):
-                raise WorkflowError("spec changed or missing; start a new run for the revised plan")
+            problems = frozen_input_problems(repo, state)
+            if problems:
+                raise WorkflowError("\n".join(problems))
             if args.task == "tdd":
                 record_scenario(repo, run, state, args, command)
             elif args.task == "check":
