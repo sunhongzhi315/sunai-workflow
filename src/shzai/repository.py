@@ -1,0 +1,119 @@
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+
+
+class WorkflowError(Exception):
+    """An unmet workflow requirement."""
+
+
+def digest_file(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def git(*args, cwd=None):
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    if result.returncode:
+        raise WorkflowError(result.stderr.decode(errors="replace").strip())
+    return result.stdout
+
+
+class Repository:
+    def __init__(self):
+        self.root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
+        location = self.git("rev-parse", "--path-format=absolute", "--git-path", "shzai")
+        self.runtime = Path(os.fsdecode(location.removesuffix(b"\n")))
+
+    def git(self, *args):
+        return git(*args, cwd=self.root)
+
+    def snapshot(self):
+        """Bind the working copy's Git-visible paths without writing to the index."""
+        index = self.git("ls-files", "--stage", "-z").split(b"\0")[:-1]
+        paths = set()
+        for entry in index:
+            metadata, path = entry.split(b"\t", 1)
+            mode, _, stage = metadata.split()
+            if stage != b"0":
+                raise WorkflowError("resolve index conflicts before recording evidence")
+            if mode == b"160000":
+                raise WorkflowError("submodules require a separate workflow in their own repository")
+            paths.add(path)
+
+        untracked = self.git("ls-files", "--others", "--exclude-standard", "-z")
+        paths.update(untracked.split(b"\0")[:-1])
+        snapshot = hashlib.sha256()
+        for name in sorted(paths):
+            path = self.root / os.fsdecode(name)
+            if not path.parent.resolve().is_relative_to(self.root):
+                raise WorkflowError(f"path traverses a directory outside the repository: {path}")
+            try:
+                mode = path.lstat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # An unstaged deletion is absent from the candidate.
+            if stat.S_ISDIR(mode) and not name.endswith(b"/"):
+                continue  # A tracked file can be replaced by a directory of new files.
+            if stat.S_ISLNK(mode):
+                file_mode = b"120000"
+                file_hash = hashlib.sha256(os.fsencode(path.readlink())).hexdigest()
+            elif stat.S_ISREG(mode):
+                file_mode = b"100755" if mode & stat.S_IXUSR else b"100644"
+                file_hash = digest_file(path)
+            else:
+                raise WorkflowError(f"unsupported Git candidate path: {path}")
+            snapshot.update(file_mode + b" " + file_hash.encode() + b" " + name + b"\0")
+
+        return snapshot.hexdigest()
+
+    def specification(self, name):
+        relative = Path(name)
+        path = self.root / relative
+        if (relative.is_absolute() or ".." in relative.parts or not relative.parts
+                or relative.parts[0] == ".git" or path.resolve() != self.root / relative
+                or not path.is_file() or not path.read_bytes().strip()):
+            raise WorkflowError(f"expected a nonempty repository-relative spec file: {name}")
+        visible = self.git("ls-files", "--cached", "--others", "--exclude-standard",
+                           "-z", "--", f":(literal){relative.as_posix()}")
+        if os.fsencode(relative.as_posix()) not in visible.split(b"\0"):
+            raise WorkflowError(f"spec file must be visible to Git: {name}")
+        return digest_file(path)
+
+
+class Run:
+    def __init__(self, repo, change):
+        self.directory = repo.runtime / change
+        self.state_path = self.directory / "state.json"
+
+    @contextmanager
+    def lock(self):
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.directory / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def load(self):
+        if not self.state_path.exists():
+            raise WorkflowError("change not found in this worktree; run shzai start")
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        if state.get("version") != 1:
+            raise WorkflowError("unsupported workflow state version")
+        return state
+
+    def save(self, state):
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                         dir=self.directory) as temp:
+            temporary_path = Path(temp.name)
+            try:
+                json.dump(state, temp, indent=2)
+                temp.write("\n")
+                temp.flush()
+                os.replace(temporary_path, self.state_path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
