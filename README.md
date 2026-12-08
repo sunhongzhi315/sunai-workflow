@@ -50,9 +50,6 @@ completion audit. The final JSON contains `"complete": true`.
    with the revised plan.
 
 Use `sunai --help` and `sunai <command> --help` for the full CLI reference.
-Existing scripts can also use the `shzai` command. When reusing an environment
-that contains `shzai-workflow`, uninstall the old package before installing
-`sunai-workflow`.
 See [the runnable example](examples/quickstart.sh) for the complete sequence.
 
 ### Choose the depth of the plan

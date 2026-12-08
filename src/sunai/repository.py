@@ -40,7 +40,7 @@ def fingerprint(entries):
 class Repository:
     def __init__(self):
         self.root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve()
-        location = self.git("rev-parse", "--path-format=absolute", "--git-path", "shzai")
+        location = self.git("rev-parse", "--path-format=absolute", "--git-path", "sunai")
         self.runtime = Path(os.fsdecode(location.removesuffix(b"\n")))
 
     def git(self, *args):

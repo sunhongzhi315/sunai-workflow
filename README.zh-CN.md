@@ -27,8 +27,6 @@ sh examples/quickstart.sh
 4. 从 `sunai status` 取得候选哈希。检查变更范围、验收条件和回归风险，用 `sunai review` 记录实际评审人和结论。
 5. 运行 `sunai audit`。如果文件有改动，按提示刷新受影响的测试和评审。提交前对照暂存区，提交后用 `sunai audit <change> --commit HEAD` 核对提交是否与已评审文件一致。打开 PR 后查看 GitHub CI 对相应提交的检查结果。
 
-新脚本可用 `sunai` 命令，已有脚本仍可用 `shzai`。沿用装过 `shzai-workflow` 的环境时，先卸载旧包，再安装 `sunai-workflow`。
-
 运行记录和日志保存在当前工作树的 Git 元数据目录。候选哈希覆盖 Git 可见的工作区文件，包括还未暂存的新文件。Git 忽略的文件、环境变量和外部依赖需要由项目测试或 GitHub CI 另外验证。
 
 命令示例、适用范围和贡献方式见 [English README](README.md)。编码助手可以使用仓库附带的 [SunAI Workflow 技能](skills/sunai-workflow)。

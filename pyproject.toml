@@ -18,8 +18,7 @@ classifiers = [
 ]
 
 [project.scripts]
-sunai = "shzai.cli:main"
-shzai = "shzai.cli:main"
+sunai = "sunai.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

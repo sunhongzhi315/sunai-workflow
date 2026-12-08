@@ -41,7 +41,7 @@ class ExampleTest(unittest.TestCase):
     def cli(self, *args, code=0, cwd=None):
         env = dict(os.environ, PYTHONPATH=str(SOURCE))
         env.pop("GIT_DIR", None)
-        result = subprocess.run([sys.executable, "-m", "shzai", *args],
+        result = subprocess.run([sys.executable, "-m", "sunai", *args],
                                 cwd=cwd or self.repo, env=env, text=True,
                                 capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
@@ -80,7 +80,7 @@ class ExampleTest(unittest.TestCase):
         status = json.loads(self.cli("doctor").stdout)
         self.assertEqual(status["root"], str(self.repo.resolve()))
         self.assertTrue(status["working_tree_dirty"])
-        self.assertFalse((self.repo / ".git" / "shzai").exists())
+        self.assertFalse((self.repo / ".git" / "sunai").exists())
 
     def test_scenario_review_and_checks_must_cover_final_candidate(self):
         self.init("--risk", "integration")
@@ -131,7 +131,7 @@ class ExampleTest(unittest.TestCase):
         self.tdd("green")
         self.tdd("refactor")
         self.cli("check", "example", "test", "--", *self.test_command)
-        state_dir = self.repo / ".git" / "shzai" / "example"
+        state_dir = self.repo / ".git" / "sunai" / "example"
         state = json.loads((state_dir / "state.json").read_text())
         (state_dir / state["checks"]["test"]["log"]).write_text("changed")
         self.assertIn("test", " ".join(self.snapshot("audit", code=1)["pending"]))
@@ -154,7 +154,7 @@ class ExampleTest(unittest.TestCase):
 
     def test_runtime_is_worktree_local_and_untracked(self):
         self.init()
-        self.assertNotIn("shzai", "\n".join(self.git("status", "--short").splitlines()))
+        self.assertNotIn("sunai", "\n".join(self.git("status", "--short").splitlines()))
         with tempfile.TemporaryDirectory() as nested:
             worktree = Path(nested) / "checkout"
             self.git("worktree", "add", "--quiet", "--detach", str(worktree))
