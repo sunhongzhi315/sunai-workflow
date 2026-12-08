@@ -7,6 +7,10 @@ agents. It lets small changes use a short plan and gives larger changes room
 for design, while tying test runs, checks, and review to the files being
 delivered.
 
+## 60-second demo
+
+![Terminal demo showing a reviewed commit pass, a one-line edit block the audit, and the restored file pass again](assets/review-drift.gif)
+
 ## Try it in a temporary repository
 
 You need Python 3.11+, Git 2.31+, and macOS or Linux. The CLI uses the Python
