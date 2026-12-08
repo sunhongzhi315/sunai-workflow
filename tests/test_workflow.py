@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / "src"
+HOOK_INSTALLER = SOURCE.parent / "scripts/install_hooks.py"
 
 
 class WorkflowTest(unittest.TestCase):
@@ -58,6 +59,14 @@ class ExampleTest(unittest.TestCase):
     def snapshot(self, command="status", code=0):
         return json.loads(self.cli(command, "example", code=code).stdout)
 
+    def hook_environment(self, directory):
+        launcher = directory / "sunai"
+        launcher.write_text('#!/bin/sh\nexec "$SUNAI_TEST_PYTHON" -m sunai "$@"\n')
+        launcher.chmod(0o755)
+        env = dict(os.environ, PYTHONPATH=str(SOURCE), SUNAI_TEST_PYTHON=sys.executable)
+        env["PATH"] = str(directory) + os.pathsep + env["PATH"]
+        return env
+
     def complete_tdd(self):
         self.tdd("red", "--expect", "AssertionError: 0 != 42")
         self.write("feature.py", "def answer():\n    return 42\n")
@@ -92,6 +101,179 @@ class ExampleTest(unittest.TestCase):
         (self.repo / "proposal.md").unlink()
         pending = self.snapshot("audit", code=1)["pending"]
         self.assertTrue(any("proposal.md" in message for message in pending))
+
+    def test_scope_detects_deletions_new_files_and_literal_prefixes(self):
+        self.init("--scope", "feature.py", "--scope", "design.md",
+                  "--scope", "test_feature.py", "--scope", "notes/")
+        (self.repo / "notes").mkdir()
+        self.write("notes/example.md", "# Notes\n")
+        self.write("notes-extra.md", "# Not in scope\n")
+        (self.repo / ".gitignore").unlink()
+        scope = json.loads(self.cli("scope", "example", code=1).stdout)
+        self.assertIn("notes/example.md", scope["paths"])
+        self.assertEqual(scope["outside"], [".gitignore", "notes-extra.md"])
+        pending = self.snapshot("audit", code=1)["pending"]
+        self.assertTrue(any("notes-extra.md" in item for item in pending))
+
+    def test_verify_requires_frozen_policy_commands_and_reuses_intact_evidence(self):
+        policy = {"test": {"commands": [list(self.test_command), [
+            sys.executable, "-c", "assert True",
+        ]], "timeout": 10}}
+        self.write("checks.json", json.dumps(policy))
+        self.init("--policy", "checks.json")
+        self.complete_tdd()
+        self.cli("check", "example", "test", "--", *self.test_command, code=2)
+        self.cli("verify", "example")
+        record = self.snapshot()["checks"]["test"]
+        self.assertEqual(len(record["steps"]), 2)
+        self.cli("verify", "example", "--reuse")
+        self.assertEqual(self.snapshot()["checks"]["test"], record)
+        log = self.repo / ".git/sunai/example" / record["steps"][0]["log"]
+        log.write_text("changed")
+        self.cli("verify", "example", "--reuse")
+        self.assertNotEqual(self.snapshot()["checks"]["test"], record)
+        self.write("checks.json", json.dumps({"test": {"commands": [["false"]]}}))
+        self.cli("verify", "example", code=2)
+        pending = self.snapshot("audit", code=1)["pending"]
+        self.assertTrue(any("checks.json" in item for item in pending))
+
+    def test_native_git_hooks_block_and_accept_real_git_operations(self):
+        self.init("--scope", "design.md", "--scope", "feature.py", "--scope", "test_feature.py")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        helper = Path(temp.name)
+        env = self.hook_environment(helper)
+        bare = helper / "remote.git"
+        self.git("init", "--bare", str(bare))
+        subprocess.run([sys.executable, str(HOOK_INSTALLER), str(self.repo),
+                        "--change", "example"], check=True, capture_output=True)
+
+        def guarded_git(*command):
+            return subprocess.run(["git", "-c", "user.name=Test",
+                                   "-c", "user.email=test@example.com", *command],
+                                  cwd=self.repo, capture_output=True, text=True, env=env)
+
+        self.write("unrelated.md", "# Outside scope\n")
+        self.git("add", "unrelated.md")
+        blocked_commit = guarded_git("commit", "-m", "out of scope")
+        self.assertNotEqual(blocked_commit.returncode, 0)
+        self.assertIn("path outside approved scope: unrelated.md", blocked_commit.stderr)
+        self.git("reset", "HEAD", "--", "unrelated.md")
+        (self.repo / "unrelated.md").unlink()
+
+        blocked_push = guarded_git("push", str(bare), "HEAD:refs/heads/topic")
+        self.assertNotEqual(blocked_push.returncode, 0)
+        self.assertIn("push blocked", blocked_push.stderr)
+        self.complete_tdd()
+        self.cli("check", "example", "test", "--", *self.test_command)
+        self.cli("review", "example", "--candidate", self.snapshot()["candidate"],
+                 "--by", "reviewer", "--note", "Checked the target change.")
+        self.git("add", "design.md", "feature.py", "test_feature.py")
+        commit = guarded_git("commit", "-m", "audited change")
+        self.assertEqual(commit.returncode, 0, commit.stderr)
+        push = guarded_git("push", str(bare), "HEAD:refs/heads/topic")
+        self.assertEqual(push.returncode, 0, push.stderr)
+        self.assertEqual(self.git("-C", str(bare), "rev-parse", "refs/heads/topic"),
+                         self.git("rev-parse", "HEAD"))
+
+        self.write("feature.py", "def answer():\n    return 7 * 6\n")
+        self.assertNotEqual(guarded_git("push", str(bare), "HEAD:refs/heads/another").returncode, 0)
+        subprocess.run([sys.executable, str(HOOK_INSTALLER), str(self.repo), "--disable"],
+                       check=True, capture_output=True)
+        unguarded = guarded_git("push", str(bare), "HEAD:refs/heads/another")
+        self.assertEqual(unguarded.returncode, 0, unguarded.stderr)
+
+    def test_precommit_scope_ignores_intent_to_add_entries(self):
+        self.init("--scope", "feature.py")
+        self.write("feature.py", "def answer():\n    return 42\n")
+        self.write("draft.md", "# Draft\n")
+        self.git("add", "feature.py")
+        self.git("add", "-N", "draft.md")
+        self.cli("pre-commit", "example")
+        staged = self.git("ls-tree", "--name-only", self.git("write-tree"))
+        self.assertNotIn("draft.md", staged.splitlines())
+
+    def test_audit_and_native_push_ignore_replacement_refs(self):
+        self.write("outside.md", "# Not approved\n")
+        self.git("add", "outside.md")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "outside candidate")
+        original = self.git("rev-parse", "HEAD")
+        self.git("reset", "--hard", "HEAD^")
+
+        self.cli("start", "example", "--kind", "docs", "--spec", "design.md")
+        self.cli("check", "example", "docs", "--", sys.executable, "-c", "assert True")
+        self.cli("review", "example", "--candidate", self.snapshot()["candidate"],
+                 "--by", "reviewer", "--note", "Checked the intended change.")
+        self.git("add", "design.md", "test_feature.py")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "audited candidate")
+        self.git("replace", original, "HEAD")
+        mismatch = self.cli("audit", "example", "--commit", original, code=1)
+        self.assertIn("commit does not contain the exact audited", mismatch.stdout)
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        helper = Path(temp.name)
+        bare = helper / "remote.git"
+        self.git("init", "--bare", str(bare))
+        subprocess.run([sys.executable, str(HOOK_INSTALLER), str(self.repo),
+                        "--change", "example"], check=True, capture_output=True)
+        push = subprocess.run(["git", "push", str(bare), original + ":refs/heads/topic"],
+                              cwd=self.repo, env=self.hook_environment(helper),
+                              capture_output=True, text=True)
+        self.assertNotEqual(push.returncode, 0, push.stderr)
+        self.assertIn("commit does not contain the exact audited", push.stderr)
+
+    def test_receipt_and_knowledge_are_required_and_bound_to_the_candidate(self):
+        self.init("--require-review-receipt", "--require-knowledge")
+        self.complete_tdd()
+        self.cli("check", "example", "test", "--", *self.test_command)
+        candidate = self.snapshot()["candidate"]
+        self.cli("review", "example", "--candidate", candidate, "--by", "reviewer",
+                 "--note", "Manual entry is not enough for this change.", code=2)
+        private = self.repo / ".git/sunai/example"
+        receipt = private / "input.json"
+        payload = {"candidate": candidate, "by": "reviewer", "note": "Checked test coverage.",
+                   "decision": "pass", "blocking": []}
+        receipt.write_text(json.dumps(payload))
+        self.cli("review", "example", "--report", str(receipt))
+        self.assertIn("knowledge", " ".join(self.snapshot("audit", code=1)["pending"]))
+        self.cli("knowledge", "example", "--none")
+        finished = self.snapshot("audit")
+        self.assertTrue(finished["complete"])
+        archived = private / finished["review"]["receipt"]["log"]
+        archived.write_text("changed")
+        self.assertIn("receipt", " ".join(self.snapshot("audit", code=1)["pending"]))
+        self.cli("review", "example", "--report", str(receipt))
+        receipt.write_text(json.dumps(dict(payload, decision="block", blocking=["Regression"])))
+        self.cli("review", "example", "--report", str(receipt), code=2)
+        self.assertIsNone(self.snapshot("audit", code=1)["review"])
+        self.write("feature.py", "def answer():\n    return 6 * 7\n")
+        self.assertIn("knowledge", " ".join(self.snapshot("audit", code=1)["pending"]))
+
+    def test_hook_install_preflights_existing_hook_and_isolates_worktrees(self):
+        self.init()
+        existing = self.repo / ".git/hooks/pre-push"
+        existing.write_text("#!/bin/sh\nexit 0\n")
+        existing.chmod(0o755)
+        args = [sys.executable, str(HOOK_INSTALLER), str(self.repo), "--change", "example"]
+        conflict = subprocess.run(args, capture_output=True, text=True)
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("existing pre-push hook", conflict.stderr)
+        self.assertEqual(existing.read_text(), "#!/bin/sh\nexit 0\n")
+        self.assertFalse((self.repo / ".git/hooks/pre-commit").exists())
+        existing.unlink()
+        subprocess.run(args, check=True, capture_output=True)
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory) / "linked"
+            self.git("worktree", "add", "--quiet", "--detach", str(checkout))
+            selection = Path(self.git("-C", str(checkout), "rev-parse", "--path-format=absolute",
+                                      "--git-path", "sunai/hook-change"))
+            self.assertFalse(selection.exists())
+            self.git("-C", str(checkout), "-c", "user.name=Test", "-c",
+                     "user.email=test@example.com", "commit", "--allow-empty", "-m", "sandbox")
+            self.git("worktree", "remove", str(checkout))
 
     def test_doctor_reports_worktree(self):
         status = json.loads(self.cli("doctor").stdout)

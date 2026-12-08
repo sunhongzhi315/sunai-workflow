@@ -61,3 +61,6 @@ The CLI records spec and artifact hashes, commands and their logs, review,
 and the final candidate. The skills guide decisions and human or agent review.
 A team supplies its own commands, optional source index, spec tool, test
 environment and GitHub permissions.
+
+See [executable checks and hooks](automation.md) to freeze a check policy,
+restrict the candidate, import a review receipt or audit outgoing Git branches.

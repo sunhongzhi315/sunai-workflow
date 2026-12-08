@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,26 @@ class WorkflowBundleTest(unittest.TestCase):
         self.assertIn(".sunai/rules/core.md", failure.stderr)
         self.assertEqual(local_rule.read_text(), "# Local convention\n")
         self.assertFalse((self.target / ".agents").exists())
+
+    def test_validator_checks_titled_and_reference_link_targets(self):
+        script = runpy.run_path(str(REPO / "scripts/validate_bundle.py"))
+        readme = self.target / "README.md"
+        readme.write_text(
+            '[inline](./missing-one.md "Title")\n\n'
+            '[reference][sample]\n\n[sample]: ./missing-two.md\n'
+        )
+        errors = script["validate_links"]([readme], root=self.target)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("missing-one.md" in error for error in errors))
+        self.assertTrue(any("missing-two.md" in error for error in errors))
+
+    def test_published_bundle_passes_validation_command(self):
+        result = subprocess.run(
+            [sys.executable, str(REPO / "scripts/validate_bundle.py")],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("Validated", result.stdout)
 
 
 if __name__ == "__main__":

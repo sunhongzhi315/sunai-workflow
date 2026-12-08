@@ -27,13 +27,17 @@ repository they are under `rules/` and `templates/`.
    resuming spec work. Record the stable acceptance spec with `sunai start --spec`
    and pass reviewed proposal, design or module plans with repeated `--artifact`.
    Reuse an existing run using `sunai status`. Pass a fixed review base if the
-   branch already contains commits for the change.
+   branch already contains commits for the change. Use `--scope` to record the
+   agreed file boundaries and `--policy` to freeze any configured project checks.
 4. Apply [scenario TDD](../sunai-tdd-implement/SKILL.md), with the project's
-   focused or full checks and applicable risk gates. Add
+   focused or full checks and applicable risk gates. Run the frozen check
+   policy with `sunai verify`, or record project commands with `sunai check`. Add
    [acceptance review](../sunai-acceptance-review/SKILL.md) or
    [acceptance testing](../sunai-acceptance-testing/SKILL.md) when requested.
 5. Check design conformance, run [independent code review](../sunai-review-suite/SKILL.md),
-   and do [knowledge capture](../sunai-knowledge-capture/SKILL.md). Use
+   and do [knowledge capture](../sunai-knowledge-capture/SKILL.md). If the change
+   requires a review receipt or knowledge decision, record it for the final
+   candidate with `sunai review --report` or `sunai knowledge`. Use
    `sunai audit` and close the remaining items against the final candidate.
 6. Use [GitHub delivery](../sunai-github-delivery/SKILL.md) or
    [PR review](../sunai-pull-request-review/SKILL.md) for authorized external

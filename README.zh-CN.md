@@ -45,4 +45,6 @@ python3 scripts/install_workflow.py /path/to/your/git-worktree
 
 `sunai start` 可以用 `--artifact` 冻结评审通过的提案和设计文件。需要验证数据或权限隔离时，用 `--risk isolation` 加入对应检查。完整阶段、职责和示例见[工作流指南](docs/workflow.md)。
 
+需要自动化时，可以冻结项目检查配置，限制候选文件范围，导入评审回执，或启用提交和推送前检查。见[执行脚本与 Git Hooks](docs/automation.md)。
+
 命令说明和贡献方式见 [English README](README.md)。

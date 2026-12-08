@@ -19,10 +19,15 @@ def digest_file(path):
 
 
 def git(*args, cwd=None):
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    result = subprocess.run(["git", "--no-replace-objects", *args], cwd=cwd, capture_output=True)
     if result.returncode:
-        raise WorkflowError(result.stderr.decode(errors="replace").strip())
+        detail = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise WorkflowError(detail or f"git {args[0]} returned exit code {result.returncode}")
     return result.stdout
+
+
+def command_environment():
+    return dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
 
 
 def object_digest(algorithm, size):
@@ -49,7 +54,7 @@ class Repository:
     def commit(self, ref):
         return self.git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
 
-    def committed_snapshot(self, commit):
+    def tree_entries(self, commit):
         entries = []
         for entry in self.git("ls-tree", "-rz", "--full-tree", commit).split(b"\0")[:-1]:
             metadata, name = entry.split(b"\t", 1)
@@ -57,21 +62,26 @@ class Repository:
             if kind != b"blob":
                 raise WorkflowError("submodules require a separate workflow in their own repository")
             entries.append((name, mode, oid))
-        return fingerprint(sorted(entries))
+        return sorted(entries)
 
-    def snapshot(self):
-        """Bind the working copy's Git-visible paths without writing to the index."""
-        index = self.git("ls-files", "--stage", "-z").split(b"\0")[:-1]
-        paths = set()
-        for entry in index:
-            metadata, path = entry.split(b"\t", 1)
-            mode, _, stage = metadata.split()
+    def index_entries(self):
+        entries = []
+        for entry in self.git("ls-files", "--stage", "-z").split(b"\0")[:-1]:
+            metadata, name = entry.split(b"\t", 1)
+            mode, oid, stage = metadata.split()
             if stage != b"0":
                 raise WorkflowError("resolve index conflicts before recording evidence")
             if mode == b"160000":
                 raise WorkflowError("submodules require a separate workflow in their own repository")
-            paths.add(path)
+            entries.append((name, mode, oid))
+        return entries
 
+    def committed_snapshot(self, commit):
+        return fingerprint(self.tree_entries(commit))
+
+    def working_entries(self):
+        """Read Git-visible working files without staging anything."""
+        paths = {name for name, _, _ in self.index_entries()}
         untracked = self.git("ls-files", "--others", "--exclude-standard", "-z")
         paths.update(untracked.split(b"\0")[:-1])
         entries = []
@@ -101,7 +111,10 @@ class Repository:
                 raise WorkflowError(f"unsupported Git candidate path: {path}")
             entries.append((name, file_mode, blob.hexdigest().encode()))
 
-        return fingerprint(entries)
+        return entries
+
+    def snapshot(self):
+        return fingerprint(self.working_entries())
 
     def specification(self, name):
         relative = Path(name)

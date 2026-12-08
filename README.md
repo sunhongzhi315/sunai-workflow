@@ -114,6 +114,9 @@ The bundle installs the [workflow entry and stage skills](skills/),
 [workflow guide](docs/workflow.md) for the lite, delta and full routes and
 the checks at each stage.
 
+Use [executable checks and hooks](docs/automation.md) to freeze project commands
+and candidate scope, require review receipts, or guard Git operations.
+
 ## Contribute
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and pull requests.
