@@ -17,7 +17,7 @@ from .delivery import ci_problems, merge_preview, record_ci_receipt
 from .lifecycle import (STEPS, archive, current_stage, decision_problems, metrics,
                         record_decision, render, reset_scenario, scenario_queue)
 from .policy import (IDENTIFIER, environment_key, load_policy, normalize_scope,
-                     outside_scope, scope_report)
+                     outside_scope, receipt_digest, scope_report)
 from .repository import Repository, Run, WorkflowError, command_environment, digest_file, fingerprint
 
 RISKS = ("security", "compatibility", "integration", "isolation")
@@ -374,17 +374,23 @@ def policy_gates(state):
     return state.get("policy", {}).get("gates", {})
 
 
-def check_matches(run, record, candidate, policy=None):
+def check_matches(repo, run, record, candidate, policy=None):
     if not record or record["candidate"] != candidate:
         return False
     if policy is None:
         return record["exit_code"] == 0 and intact_log(run, record)
     steps = record.get("steps", [])
-    return (
-        [step["command"] for step in steps] == policy["commands"]
-        and all(step["candidate"] == candidate and step["exit_code"] == 0
-                and intact_log(run, step) for step in steps)
-    )
+    if [step["command"] for step in steps] != policy["commands"] or any(
+        step["candidate"] != candidate or step["exit_code"] != 0
+        or not intact_log(run, step) for step in steps
+    ):
+        return False
+    if "receipt" in policy:
+        try:
+            return record.get("receipt_hash") == receipt_digest(repo, policy["receipt"])
+        except (OSError, WorkflowError):
+            return False
+    return True
 
 
 def verify_policy(repo, run, state, args):
@@ -409,7 +415,7 @@ def verify_policy(repo, run, state, args):
             state["checks"].pop(gate, None)
             run.save(state)
             raise
-        if (args.reuse and check_matches(run, old, candidate, policy)
+        if (args.reuse and check_matches(repo, run, old, candidate, policy)
                 and old.get("environment") == environment):
             print(f"{gate}: reused verified evidence")
             continue
@@ -421,7 +427,10 @@ def verify_policy(repo, run, state, args):
             if record["exit_code"]:
                 raise WorkflowError(f"{gate} check returned exit code {record['exit_code']}")
             steps.append(record)
-        state["checks"][gate] = {"candidate": candidate, "steps": steps, "environment": environment}
+        record = {"candidate": candidate, "steps": steps, "environment": environment}
+        if "receipt" in policy:
+            record["receipt_hash"] = receipt_digest(repo, policy["receipt"])
+        state["checks"][gate] = record
         run.save(state)
         print(f"{gate}: passed ({len(steps)} command(s))")
 
@@ -471,7 +480,7 @@ def report(repo, run, state, commit=None):
             pending.append(f"scenario {scenario}: run {item['next']}")
     for gate in state["gates"]:
         record = state["checks"].get(gate)
-        if not check_matches(run, record, candidate, policy_gates(state).get(gate)):
+        if not check_matches(repo, run, record, candidate, policy_gates(state).get(gate)):
             pending.append(f"check {gate}: run on the current candidate")
     review = state["review"]
     if not review or review["candidate"] != candidate:

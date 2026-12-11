@@ -53,6 +53,32 @@ sunai verify scoped-read
   other gate selected by the change profile. Changing a frozen policy requires
   a new change ID and evidence for the revised plan.
 
+### Link a gate to a shared check receipt
+
+If a project command uses a shared cache, add a `receipt` to that gate.
+Use a Git-ignored file inside the worktree and give each independent gate
+its own receipt.
+
+```json
+{
+  "test": {
+    "commands": [["./scripts/test-with-cache"]],
+    "receipt": ".cache/test-success"
+  }
+}
+```
+
+The project command remains responsible for checking its cache, returning
+the real exit status, and maintaining the receipt. Publish it after a
+successful run. Remove or replace it when the result is revoked, and
+issue a new value when a revoked check passes again.
+
+After all commands in the gate succeed, SunAI records the receipt's hash
+alongside the command logs. Audits and `verify --reuse` reject that gate's
+evidence if its receipt is missing, changed, tracked, or reached through a
+symbolic link. To refresh an affected gate, run `sunai verify` with
+`--gate test`. Other gates retain their own evidence.
+
 ## Record independent review and learning
 
 An independent reviewer can supply a private JSON receipt with the candidate

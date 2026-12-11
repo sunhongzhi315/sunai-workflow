@@ -1,9 +1,11 @@
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 
 from .repository import WorkflowError, command_environment, digest_file
@@ -29,7 +31,7 @@ def load_policy(repo, path):
     for name, gate in gates.items():
         if not IDENTIFIER.fullmatch(name) or not isinstance(gate, dict):
             raise WorkflowError(f"invalid gate definition: {name}")
-        if set(gate) - {"commands", "timeout"}:
+        if set(gate) - {"commands", "receipt", "timeout"}:
             raise WorkflowError(f"unknown fields in gate {name}")
         commands = gate.get("commands")
         if (not isinstance(commands, list) or not commands
@@ -40,6 +42,11 @@ def load_policy(repo, path):
         timeout = gate.setdefault("timeout", 300)
         if type(timeout) is not int or timeout < 1:
             raise WorkflowError(f"gate {name} timeout must be a positive integer")
+        if "receipt" in gate:
+            receipt = gate["receipt"]
+            if not isinstance(receipt, str) or not receipt.isprintable() or receipt.endswith("/"):
+                raise WorkflowError(f"gate {name} receipt must name a repository-relative file")
+            gate["receipt"] = normalize_scope(receipt)
     return {"path": path, "hash": expected, "gates": gates}
 
 
@@ -65,6 +72,31 @@ def scope_report(repo, state, entries):
     allowed = state.get("scope", [])
     outside = outside_scope(paths, allowed)
     return {"base": state["base"], "allowed": allowed, "paths": paths, "outside": outside}
+
+
+def receipt_digest(repo, receipt):
+    if repo.git_result("check-ignore", "--quiet", "--", f"./{receipt}").returncode:
+        raise WorkflowError(f"check receipt must be ignored by Git: {receipt}")
+    parts = Path(receipt).parts
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as directories:
+        directory = os.open(repo.root, directory_flags)
+        directories.callback(os.close, directory)
+        for part in parts[:-1]:
+            directory = os.open(part, directory_flags, dir_fd=directory)
+            directories.callback(os.close, directory)
+        file = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                       dir_fd=directory)
+        with os.fdopen(file, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise WorkflowError(f"check receipt must be a regular file: {receipt}")
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False)
+            fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+            if any(getattr(before, field) != getattr(after, field) for field in fields):
+                raise WorkflowError(f"check receipt changed while being read: {receipt}")
+    return digest
 
 
 def environment_key(repo, commands):

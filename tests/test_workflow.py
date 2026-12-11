@@ -137,6 +137,67 @@ class ExampleTest(unittest.TestCase):
         pending = self.snapshot("audit", code=1)["pending"]
         self.assertTrue(any("checks.json" in item for item in pending))
 
+    def test_policy_receipt_invalidates_only_its_gate(self):
+        self.write(".gitignore", "__pycache__/\n.receipts/\n")
+        (self.repo / ".receipts").mkdir()
+        receipt = ".receipts/test"
+        self.write(receipt, "generation one")
+        self.write(".receipts/lint-count", "0")
+        test = "from pathlib import Path; assert Path('.receipts/test').is_file()"
+        lint = ("from pathlib import Path; p = Path('.receipts/lint-count'); "
+                "p.write_text(str(int(p.read_text()) + 1))")
+        self.write("checks.json", json.dumps({
+            "test": {"commands": [[sys.executable, "-c", test]], "receipt": receipt},
+            "lint": {"commands": [[sys.executable, "-c", lint]]},
+        }))
+        self.init("--policy", "checks.json")
+        self.complete_tdd()
+        self.cli("verify", "example")
+        before = self.snapshot()["checks"]
+        self.cli("verify", "example", "--reuse")
+        self.assertEqual(self.snapshot()["checks"], before)
+        self.write(receipt, "revoked")
+        pending = self.snapshot("audit", code=1)["pending"]
+        self.assertIn("check test: run on the current candidate", pending)
+        self.assertNotIn("check lint: run on the current candidate", pending)
+        (self.repo / receipt).unlink()
+        self.cli("verify", "example", "--gate", "test", "--reuse", code=2)
+        self.assertNotIn("test", self.snapshot()["checks"])
+        self.write(receipt, "generation two")
+        result = self.cli("verify", "example", "--reuse")
+        self.assertIn("lint: reused verified evidence", result.stdout)
+        self.assertIn("test: passed", result.stdout)
+        after = self.snapshot()["checks"]
+        self.assertEqual(after["lint"], before["lint"])
+        self.assertNotEqual(after["test"], before["test"])
+        self.assertEqual((self.repo / ".receipts/lint-count").read_text(), "1")
+
+    def test_policy_receipt_requires_an_ignored_regular_file_without_symlinks(self):
+        self.write(".gitignore", "__pycache__/\n.receipts/\n")
+        receipt = ".receipts/test"
+        self.write("checks.json", json.dumps({
+            "test": {"commands": [[sys.executable, "-c", "pass"]], "receipt": receipt},
+        }))
+        self.init("--policy", "checks.json")
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external) / "test"
+            outside.write_text("outside")
+            receipts = self.repo / ".receipts"
+            receipts.symlink_to(external, target_is_directory=True)
+            self.cli("verify", "example", code=2)
+            receipts.unlink()
+            receipts.mkdir()
+            (self.repo / receipt).symlink_to(outside)
+            self.cli("verify", "example", code=2)
+            (self.repo / receipt).unlink()
+            os.mkfifo(self.repo / receipt)
+            self.cli("verify", "example", code=2)
+            (self.repo / receipt).unlink()
+            self.write(receipt, "success")
+            self.git("add", "-f", receipt)
+            self.cli("verify", "example", code=2)
+        self.assertNotIn("test", self.snapshot()["checks"])
+
     def test_native_git_hooks_block_and_accept_real_git_operations(self):
         self.init("--scope", "design.md", "--scope", "feature.py", "--scope", "test_feature.py")
         temp = tempfile.TemporaryDirectory()

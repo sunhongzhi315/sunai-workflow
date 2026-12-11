@@ -69,8 +69,17 @@ delivery check separate from the local push audit.
 lists the merge bases and uses Git's merge tree to detect conflicts. It leaves
 the worktree and refs as they were. It requires Git with
 `merge-tree --write-tree` and a repository with external drivers and merge
-renormalization disabled. Its result is a structural preflight. Apply required approvals
-and check CI for the commit that will be merged.
+renormalization disabled. Its result is a structural preflight. Apply
+required approvals and check CI for the commit that will be merged.
+
+After integrating changes from the target branch, inspect the actual result
+against both inputs. Include conflict resolutions, shared dependencies and
+interactions between the two sets of changes when deciding what to retest.
+Use focused project commands when you can establish the affected scope.
+Expand verification when dependency, build or test infrastructure changes
+make that scope uncertain. Record the applicable checks on the resulting
+candidate and audit the commit that will actually be pushed. Required
+pre-push and CI checks still apply.
 
 ## Trace requirements to verification
 
