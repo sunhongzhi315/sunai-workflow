@@ -168,3 +168,10 @@ class Run:
                 os.replace(temporary_path, self.state_path)
             finally:
                 temporary_path.unlink(missing_ok=True)
+
+    def save_receipt(self, kind, data):
+        with tempfile.NamedTemporaryFile(prefix=f"{kind}-", suffix=".json",
+                                         dir=self.directory, delete=False) as file:
+            file.write(data)
+            path = Path(file.name)
+        return {"log": path.name, "log_hash": digest_file(path)}

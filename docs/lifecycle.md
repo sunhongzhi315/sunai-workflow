@@ -40,6 +40,39 @@ record is bound to the fixed base, current candidate and its actual command.
 It supplies characterization evidence for that declared scenario. It does
 not reconstruct a historical test run.
 
+## Revalidate a recorded scenario
+
+When a current candidate changes and the reviewed requirement and assertions
+still apply, use `sunai scenario-plan example` to get the stale cycle's
+`history_hash`. This hash includes the current requirements and decisions.
+Use `sunai status example` to get the current candidate hash.
+An independent reviewer compares the current assertions with the original
+test and logs before supplying a private JSON review like this one.
+
+```json
+{
+  "scenario": "empty-input",
+  "candidate": "<current candidate hash>",
+  "history_hash": "<scenario history hash>",
+  "by": "<actual reviewer>",
+  "implementer": "<actual implementer>",
+  "note": "<evidence that the requirement and assertions still apply>",
+  "requirements_unchanged": true,
+  "assertions_unchanged": true,
+  "decision": "pass",
+  "blocking": []
+}
+```
+
+Run `sunai scenario-revalidate example empty-input --report /tmp/review.json`.
+SunAI verifies the original Red failure, all three logs and the command's
+recorded environment, then runs that command on the current files. A
+passing run adds a separate receipt and preserves the original steps.
+The reviewer identity and conclusion are attestations. If the assertions
+change, reset the scenario and record a new Red, Green and Refactor cycle.
+Cycles without a recorded environment can still use the regular
+`sunai tdd` and `sunai scenario-reset` commands.
+
 ## Guard edits and verify delivery
 
 Integrate `sunai guard-edit example src/module.py` with an agent or editor's
@@ -64,6 +97,40 @@ run's head SHA and job outcomes using the signed-in GitHub CLI. Use a workflow
 that tests the pushed checkout. Review the workflow if it selects a different
 checkout. Receipt import tracks what the named source reported and runs as a
 delivery check separate from the local push audit.
+
+### Record runtime acceptance for a reviewed build
+
+Declare cases at `sunai start` with repeated `--require-acceptance CASE`
+and select the approved environment with `--acceptance-environment staging`.
+Record the tested build's fixed artifact ID and the `requirements_hash`
+from the local audit for that commit. Compare each case with the
+approved expected outcome and link to sanitized evidence of the observed
+result. Example import format for a change that requires `empty-input`
+and `read-result`.
+
+```json
+{
+  "candidate": "<audited candidate hash>",
+  "commit": "<full commit ID tested in staging>",
+  "requirements_hash": "<hash from the commit audit>",
+  "environment": "staging",
+  "artifact": "test-build-42",
+  "cases": {
+    "empty-input": {"status": "pass", "evidence": "https://example.com/runs/42/empty-input"},
+    "read-result": {"status": "blocked", "evidence": "https://example.com/runs/42/read-result"}
+  }
+}
+```
+
+Import the report with `sunai acceptance example --commit HEAD --report /tmp/acceptance.json`.
+Then run `sunai audit example --commit HEAD --acceptance`. Cases marked
+`fail` or `blocked`, missing cases, changed decisions or a changed receipt keep
+acceptance pending. If cases were declared, a `--delivery` audit checks
+acceptance and CI together. Local audits and pre-push hooks can run before
+the reviewed build reaches the test environment. The project runner
+executes the approved cases and verifies which artifact is deployed.
+
+### Review a merge
 
 `sunai merge-check --source feature --target main` resolves fixed commit IDs,
 lists the merge bases and uses Git's merge tree to detect conflicts. It leaves

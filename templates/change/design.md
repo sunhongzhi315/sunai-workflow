@@ -12,6 +12,11 @@ Describe responsibilities, interfaces, data flow, error paths, authorization,
 and side effects where they apply. Separate shared contracts from module
 internals. Identify affected callers and externally visible changes.
 
+Put small flows or sequence diagrams alongside the relevant sections as
+Mermaid. Link to editable source for larger diagrams and include generated
+images only when needed. Keep a single editable source for each diagram.
+Render and review every diagram that serves as design evidence.
+
 ## Compatibility and delivery
 
 Describe compatibility, migration, rollout and recovery where applicable.

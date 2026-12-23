@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -50,6 +51,8 @@ def record_decision(run, state, args):
         prior["answer"] = args.answer
     state["review"] = None
     state.pop("delivery", None)
+    state.pop("acceptance", None)
+    state.pop("scenario_rechecks", None)
     run.save(state)
 
 
@@ -65,14 +68,32 @@ def reset_scenario(run, state, scenario, reason):
     archive(run, state, reason, "scenario")
     state["scenarios"][scenario] = []
     forward.pop(scenario, None)
+    state.get("scenario_rechecks", {}).pop(scenario, None)
     state["review"] = None
     state.pop("delivery", None)
+    state.pop("acceptance", None)
     run.save(state)
 
 
 def decision_problems(state):
     return [f"decision {name}: record the resolved answer"
             for name, item in state.get("decisions", {}).items() if item["answer"] is None]
+
+
+def evidence_hash(value):
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def requirements_hash(state):
+    return evidence_hash({
+        "spec": state["spec"], "spec_hash": state["spec_hash"],
+        "artifacts": state.get("artifacts", {}), "decisions": state.get("decisions", {}),
+    })
+
+
+def scenario_history_hash(state, history):
+    return evidence_hash([requirements_hash(state), history])
 
 
 def scenario_queue(state, candidate, log_intact):
@@ -85,15 +106,24 @@ def scenario_queue(state, candidate, log_intact):
             rows.append({"scenario": name, "recorded": ["forward"] if proof else [],
                          "next": None if valid else "characterize"})
             continue
+        row = {"scenario": name, "recorded": list(STEPS[:len(history)])}
         if any(not log_intact(record) for record in history):
             next_step = "reset"
         elif len(history) < len(STEPS):
             next_step = STEPS[len(history)]
         elif history[-1]["candidate"] != candidate:
-            next_step = "refactor"
+            history_hash = scenario_history_hash(state, history)
+            proof = state.get("scenario_rechecks", {}).get(name)
+            if (proof and proof["candidate"] == candidate and proof["exit_code"] == 0
+                    and proof["history_hash"] == history_hash and log_intact(proof)
+                    and log_intact(proof["receipt"])):
+                next_step = None
+            else:
+                next_step = "refactor"
+                row["history_hash"] = history_hash
         else:
             next_step = None
-        rows.append({"scenario": name, "recorded": list(STEPS[:len(history)]), "next": next_step})
+        rows.append({**row, "next": next_step})
     return rows
 
 
@@ -115,12 +145,14 @@ def metrics(state):
     scenarios = [step for sequence in state["scenarios"].values() for step in sequence]
     checks = [step for item in state["checks"].values() for step in item.get("steps", [item])]
     forward = list(state.get("forward_checks", {}).values())
+    rechecks = list(state.get("scenario_rechecks", {}).values())
     return {
         "scenarios": len(state["scenarios"]),
         "scenario_steps": len(scenarios),
+        "scenario_rechecks": len(rechecks),
         "check_commands": len(checks),
         "forward_checks": len(forward),
-        "recorded_command_seconds": round(sum(step["seconds"] for step in scenarios + checks + forward), 3),
+        "recorded_command_seconds": round(sum(step["seconds"] for step in scenarios + checks + forward + rechecks), 3),
         "decisions": len(state.get("decisions", {})),
     }
 
@@ -142,6 +174,8 @@ def render(change, report):
                   f"- Scenario steps {totals['scenario_steps']}",
                   f"- Check commands {totals['check_commands']}",
                   f"- Command time {totals['recorded_command_seconds']} seconds"])
+    if totals["scenario_rechecks"]:
+        lines.append(f"- Scenario revalidations {totals['scenario_rechecks']}")
     if report["pending"]:
         lines.extend(["", "## Pending", ""])
         for item in report["pending"]:

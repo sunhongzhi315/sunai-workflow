@@ -482,6 +482,122 @@ class ExampleTest(unittest.TestCase):
         self.assertTrue(json.loads(self.cli(*args, "--delivery").stdout)["complete"])
         self.assertIn(commit, self.cli("render", "example", "--commit", commit).stdout)
 
+    def test_scenario_revalidation_preserves_history_and_requires_current_evidence(self):
+        self.init()
+        self.cli("decision", "example", "result-type", "--question", "What type should callers receive?")
+        self.cli("decision", "example", "result-type", "--answer", "An integer.")
+        self.complete_tdd()
+        original = self.snapshot()["scenarios"]["answer"]
+        self.write("feature.py", "def answer():\n    return 6 * 7\n")
+        planned = json.loads(self.cli("scenario-plan", "example").stdout)[0]
+        receipt = self.repo / ".git/sunai/example/recheck.json"
+        payload = {
+            "scenario": "answer", "candidate": self.snapshot()["candidate"],
+            "history_hash": planned["history_hash"], "decision": "pass", "blocking": [],
+            "requirements_unchanged": True, "assertions_unchanged": True,
+            "by": "reviewer", "implementer": "author", "note": "The assertions and requirements are unchanged.",
+        }
+        command = ("scenario-revalidate", "example", "answer", "--report", str(receipt))
+        receipt.write_text(json.dumps(dict(payload, by="author")))
+        self.cli(*command, code=2)
+        receipt.write_text(json.dumps(dict(payload, history_hash="old")))
+        self.cli(*command, code=2)
+        receipt.write_text(json.dumps(dict(payload, assertions_unchanged=False)))
+        self.cli(*command, code=2)
+        receipt.write_text(json.dumps(payload))
+        self.cli(*command)
+        state = self.snapshot()
+        self.assertEqual(state["scenarios"]["answer"], original)
+        recheck = state["scenario_rechecks"]["answer"]
+        self.assertEqual(recheck["command"], list(self.test_command))
+        self.assertEqual(recheck["candidate"], payload["candidate"])
+        self.assertIsNone(json.loads(self.cli("scenario-plan", "example").stdout)[0]["next"])
+        (receipt.parent / recheck["log"]).write_text("edited")
+        self.assertIn("rerun refactor", " ".join(self.snapshot("audit", code=1)["pending"]))
+        self.write("feature.py", "def answer():\n    return 0\n")
+        receipt.write_text(json.dumps(dict(payload, candidate=self.snapshot()["candidate"])))
+        self.cli(*command, code=2)
+        state = self.snapshot()
+        self.assertEqual(state["scenarios"]["answer"], original)
+        self.assertNotIn("answer", state["scenario_rechecks"])
+        self.write("feature.py", "def answer():\n    return 6 * 7\n")
+        receipt.write_text(json.dumps(payload))
+        self.cli("decision", "example", "result-type", "--answer", "A string.")
+        self.cli(*command, code=2)
+
+    def test_tdd_can_record_a_real_failure_without_an_environment_fingerprint(self):
+        self.init()
+        runner = (
+            "import sys\n"
+            "from unittest.mock import patch\n"
+            "from sunai.cli import main\n"
+            "with patch('sunai.cli.environment_key', side_effect=PermissionError):\n"
+            "    raise SystemExit(main(sys.argv[1:]))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", runner, "tdd", "example", "answer", "red",
+             "--expect", "AssertionError: 0 != 42", "--", *self.test_command],
+            cwd=self.repo, env=dict(os.environ, PYTHONPATH=str(SOURCE)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        red = self.snapshot()["scenarios"]["answer"][0]
+        self.assertNotIn("environment", red)
+        self.assertEqual(red["exit_code"], 1)
+        log = self.repo / ".git" / "sunai" / "example" / red["log"]
+        self.assertIn("AssertionError: 0 != 42", log.read_text())
+
+    def test_runtime_acceptance_requires_all_cases_for_the_audited_commit_and_environment(self):
+        self.cli("start", "example", "--kind", "docs", "--spec", "design.md",
+                 "--require-acceptance", "read-result", "--require-acceptance", "empty-input",
+                 "--acceptance-environment", "staging")
+        self.cli("decision", "example", "result-type", "--question", "What type should callers receive?")
+        self.cli("decision", "example", "result-type", "--answer", "An integer.")
+        self.cli("check", "example", "docs", "--", sys.executable, "-c", "assert True")
+        candidate = self.snapshot()["candidate"]
+        self.cli("review", "example", "--candidate", candidate, "--by", "reviewer",
+                 "--note", "Checked the documentation.")
+        self.git("add", "design.md", "test_feature.py")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "candidate")
+        commit = self.git("rev-parse", "HEAD")
+        audit = ("audit", "example", "--commit", commit)
+        self.cli(*audit)
+        self.cli(*audit, "--acceptance", code=1)
+        report = self.repo / ".git/sunai/example/acceptance.json"
+        record = ("acceptance", "example", "--commit", commit, "--report", str(report))
+        evidence = "https://example.com/runs/42"
+        payload = {
+            "commit": commit, "candidate": candidate, "environment": "staging",
+            "requirements_hash": self.snapshot()["requirements_hash"],
+            "artifact": "test-build-42",
+            "cases": {"read-result": {"status": "pass", "evidence": evidence}},
+        }
+        for invalid in ({"commit": "elsewhere"}, {"environment": "production"}, {"candidate": "other"}):
+            report.write_text(json.dumps(dict(payload, **invalid)))
+            self.cli(*record, code=2)
+        report.write_text(json.dumps(payload))
+        self.cli(*record, code=1)
+        pending = json.loads(self.cli(*audit, "--acceptance", code=1).stdout)["pending"]
+        self.assertIn("acceptance case empty-input: missing", pending)
+        payload["cases"]["empty-input"] = {"status": "blocked", "evidence": evidence}
+        report.write_text(json.dumps(payload))
+        self.cli(*record, code=1)
+        payload["cases"]["empty-input"]["status"] = "pass"
+        report.write_text(json.dumps(payload))
+        self.cli(*record)
+        self.cli(*audit, "--acceptance")
+        self.cli("decision", "example", "result-type", "--answer", "A string.")
+        self.cli("review", "example", "--candidate", candidate, "--by", "reviewer",
+                 "--note", "Checked the revised decision.")
+        self.cli(*record, code=2)
+        payload["requirements_hash"] = self.snapshot()["requirements_hash"]
+        report.write_text(json.dumps(payload))
+        self.cli(*record)
+        saved = self.snapshot()["acceptance"]["receipt"]
+        (report.parent / saved["log"]).write_text("edited after import")
+        self.cli(*audit, "--acceptance", code=1)
+
     def test_restart_cannot_drop_decisions_scope_or_configured_checks(self):
         policy = {"lint": {"commands": [[sys.executable, "-c", "assert True"]]}}
         self.write("checks.json", json.dumps(policy))

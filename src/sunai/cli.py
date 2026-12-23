@@ -13,11 +13,13 @@ import time
 
 from .bundle import git_root, install, run_demo
 from .context import PHASES, load_context
-from .delivery import ci_problems, merge_preview, record_ci_receipt
+from .delivery import (acceptance_problems, ci_problems, merge_preview,
+                       record_acceptance, record_ci_receipt)
 from .lifecycle import (STEPS, archive, current_stage, decision_problems, metrics,
-                        record_decision, render, reset_scenario, scenario_queue)
+                        record_decision, render, requirements_hash, reset_scenario,
+                        scenario_history_hash, scenario_queue)
 from .policy import (IDENTIFIER, environment_key, load_policy, normalize_scope,
-                     outside_scope, receipt_digest, scope_report)
+                     outside_scope, receipt_digest, scope_report, unique_fields)
 from .repository import Repository, Run, WorkflowError, command_environment, digest_file, fingerprint
 
 RISKS = ("security", "compatibility", "integration", "isolation")
@@ -79,6 +81,10 @@ def parser_for_cli():
                        help="require a knowledge decision at local completion")
     start.add_argument("--require-ci", action="append", default=[], metavar="JOB",
                        help="name a CI job required when auditing delivery; repeat as needed")
+    start.add_argument("--require-acceptance", action="append", type=slug, default=[], metavar="CASE",
+                       help="require a runtime acceptance case at delivery; repeat as needed")
+    start.add_argument("--acceptance-environment", type=slug, metavar="ENVIRONMENT",
+                       help="identify the planned environment for runtime acceptance")
     start.add_argument("--restart-reason", metavar="REASON",
                        help="archive the previous run under this change and start a fresh plan")
     start.add_argument("--scenario", type=slug, action="append", default=[])
@@ -126,6 +132,11 @@ def parser_for_cli():
     reset.add_argument("change", type=slug)
     reset.add_argument("scenario", type=slug)
     reset.add_argument("--reason", required=True)
+    recheck = tasks.add_parser("scenario-revalidate", help="rerun a historical scenario with independent review")
+    recheck.add_argument("change", type=slug)
+    recheck.add_argument("scenario", type=slug)
+    recheck.add_argument("--report", type=Path, required=True)
+    recheck.add_argument("--timeout", type=positive, default=300)
     tasks.add_parser("scenario-plan", help="show the next step for each scenario").add_argument("change", type=slug)
     tasks.add_parser("history", help="list archived revisions in the current worktree").add_argument("change", type=slug)
     tasks.add_parser("metrics", help="summarize recorded command work").add_argument("change", type=slug)
@@ -137,6 +148,10 @@ def parser_for_cli():
     delivery.add_argument("change", type=slug)
     delivery.add_argument("--commit", required=True)
     delivery.add_argument("--report", type=Path, required=True)
+    acceptance = tasks.add_parser("acceptance", help="import runtime case results for the audited commit")
+    acceptance.add_argument("change", type=slug)
+    acceptance.add_argument("--commit", required=True)
+    acceptance.add_argument("--report", type=Path, required=True)
     merge = tasks.add_parser("merge-check", help="preview merge conflicts for fixed Git refs")
     merge.add_argument("--source", required=True)
     merge.add_argument("--target", required=True)
@@ -152,6 +167,7 @@ def parser_for_cli():
     audit.add_argument("change", type=slug)
     audit.add_argument("--commit", help="commit or ref that must match the audited file snapshot")
     audit.add_argument("--delivery", action="store_true", help="also verify CI evidence for --commit")
+    audit.add_argument("--acceptance", action="store_true", help="also verify runtime cases for --commit")
     return parser
 
 
@@ -233,6 +249,15 @@ def start(repo, run, args):
         if any(not job.strip() or not job.isprintable() for job in required_ci):
             raise WorkflowError("required CI jobs need printable names")
         state["required_ci"] = sorted(required_ci)
+    old_acceptance = previous.get("required_acceptance", {})
+    environment = args.acceptance_environment or old_acceptance.get("environment")
+    cases = set(args.require_acceptance) | set(old_acceptance.get("cases", []))
+    if old_acceptance and environment != old_acceptance["environment"]:
+        raise WorkflowError("use a new change ID to change the acceptance environment")
+    if bool(environment) != bool(cases):
+        raise WorkflowError("supply an acceptance environment and at least one required case")
+    if cases:
+        state["required_acceptance"] = {"environment": environment, "cases": sorted(cases)}
     if prior:
         archive(run, previous, args.restart_reason, "restart")
     run.save(state)
@@ -282,18 +307,70 @@ def record_scenario(repo, run, state, args, command):
     if (args.step == "red") != bool(args.expect):
         raise WorkflowError("provide --expect for red only")
     expected = re.compile(args.expect) if args.expect else None
+    environment = None
+    with suppress(OSError, WorkflowError):
+        environment = environment_key(repo, [command])
     if position < len(history):
         history.pop()
+        state.get("scenario_rechecks", {}).pop(args.scenario, None)
         run.save(state)
     record = run_command(repo, run, command, args.timeout)
+    if environment is not None:
+        record["environment"] = environment
     code = record["exit_code"]
     if expected:
         output = (run.directory / record["log"]).read_text(encoding="utf-8", errors="replace")
         if code <= 0 or code >= 126 or not expected.search(output):
             raise WorkflowError("red requires a normal test failure matching --expect")
+        record["expected_failure"] = args.expect
     elif code:
         raise WorkflowError(f"{args.step} test returned exit code {code}")
     history.append(record)
+    run.save(state)
+
+
+def revalidate_scenario(repo, run, state, args):
+    problems = decision_problems(state)
+    if problems:
+        raise WorkflowError("\n".join(problems))
+    history = state["scenarios"].get(args.scenario, [])
+    candidate = repo.snapshot()
+    if (len(history) != len(STEPS) or history[-1]["candidate"] == candidate
+            or not all(intact_log(run, item) for item in history)):
+        raise WorkflowError("revalidation requires a complete historical cycle with intact logs")
+    command = history[-1]["command"]
+    environment = environment_key(repo, [command])
+    red, green, refactor = history
+    expected = red.get("expected_failure")
+    if (any(item["command"] != command or item.get("environment") != environment for item in history)
+            or not 0 < red["exit_code"] < 126 or green["exit_code"] or refactor["exit_code"]
+            or not expected or not re.search(expected, (run.directory / red["log"]).read_text(
+                encoding="utf-8", errors="replace"))):
+        raise WorkflowError("revalidation requires the original assertion, command and execution environment")
+    raw = args.report.read_bytes()
+    data = json.loads(raw, object_pairs_hook=unique_fields)
+    history_hash = scenario_history_hash(state, history)
+    if (not isinstance(data, dict) or data.get("scenario") != args.scenario
+            or data.get("candidate") != candidate or data.get("history_hash") != history_hash
+            or data.get("requirements_unchanged") is not True or data.get("assertions_unchanged") is not True
+            or data.get("decision") != "pass" or data.get("blocking") != []):
+        raise WorkflowError("use a passing independent review for the current candidate and exact cycle")
+    by, implementer, note = (data.get(key) for key in ("by", "implementer", "note"))
+    if not all(isinstance(value, str) and value.strip() for value in (by, implementer, note)):
+        raise WorkflowError("record the reviewer, implementer and basis for unchanged assertions")
+    if by.strip().casefold() == implementer.strip().casefold():
+        raise WorkflowError("the reviewer and implementer must be different")
+    rechecks = state.setdefault("scenario_rechecks", {})
+    rechecks.pop(args.scenario, None)
+    run.save(state)
+    record = run_command(repo, run, command, args.timeout, target=candidate)
+    if record["exit_code"]:
+        raise WorkflowError(f"scenario revalidation returned exit code {record['exit_code']}")
+    if environment_key(repo, [command]) != environment:
+        raise WorkflowError("the execution environment changed during revalidation")
+    rechecks[args.scenario] = {
+        **record, "history_hash": history_hash, "receipt": run.save_receipt("recheck", raw),
+    }
     run.save(state)
 
 
@@ -349,11 +426,7 @@ def record_review(repo, run, state, args):
         raise WorkflowError("a review receipt must pass without blocking findings")
     record = {"candidate": candidate, "by": by, "note": note}
     if receipt is not None:
-        with tempfile.NamedTemporaryFile(prefix="review-", suffix=".json",
-                                         dir=run.directory, delete=False) as file:
-            file.write(receipt)
-            path = Path(file.name)
-        record["receipt"] = {"log": path.name, "log_hash": digest_file(path)}
+        record["receipt"] = run.save_receipt("review", receipt)
     state["review"] = record
     run.save(state)
 
@@ -495,6 +568,7 @@ def report(repo, run, state, commit=None):
     if commit and repo.committed_snapshot(commit) != candidate:
         pending.append("commit does not contain the exact audited working tree files")
     result = {"complete": not pending, "candidate": candidate, "pending": pending,
+              "requirements_hash": requirements_hash(state),
               "stage": current_stage(state, pending, design_changed), **state}
     if commit:
         result["commit"] = commit
@@ -533,8 +607,8 @@ def main(argv=None):
         parser.error("pass a command after --")
     if not needs_command and separator:
         parser.error("only check, tdd and characterize accept a command after --")
-    if args.task == "audit" and args.delivery and not args.commit:
-        parser.error("delivery audit requires --commit")
+    if args.task == "audit" and (args.delivery or args.acceptance) and not args.commit:
+        parser.error("delivery and acceptance audits require --commit")
     if args.task == "classify":
         print(json.dumps(classify(args)))
         return 0
@@ -608,11 +682,17 @@ def main(argv=None):
             if args.task == "pre-push":
                 guard_branch_pushes(repo, run, state, sys.stdin)
                 return 0
-            if args.task in ("status", "audit", "plan", "render", "delivery"):
+            if args.task in ("status", "audit", "plan", "render", "delivery", "acceptance"):
                 ref = getattr(args, "commit", None)
                 result = report(repo, run, state, repo.commit(ref) if ref else None)
                 if args.task == "delivery":
                     problems = record_ci_receipt(run, state, result, args.report)
+                    print(json.dumps({"complete": not problems, "commit": result["commit"],
+                                      "pending": problems}, indent=2))
+                    return int(bool(problems))
+                if args.task == "acceptance":
+                    record_acceptance(run, state, result, args.report)
+                    problems = acceptance_problems(state, result, lambda item: intact_log(run, item))
                     print(json.dumps({"complete": not problems, "commit": result["commit"],
                                       "pending": problems}, indent=2))
                     return int(bool(problems))
@@ -624,14 +704,18 @@ def main(argv=None):
                     print(content)
                     return 0
                 if args.task == "audit" and args.delivery:
-                    problems = ci_problems(state, result["candidate"], result["commit"])
-                    result["pending"].extend(problems)
-                    result["complete"] = result["complete"] and not problems
+                    result["pending"].extend(ci_problems(state, result["candidate"], result["commit"]))
+                if args.task == "audit" and (args.acceptance or (args.delivery and state.get("required_acceptance"))):
+                    result["pending"].extend(acceptance_problems(
+                        state, result, lambda item: intact_log(run, item)))
+                result["complete"] = not result["pending"]
                 if args.task == "plan":
                     result = {key: result[key] for key in ("mode", "base", "spec", "gates",
                                                            "candidate", "pending", "complete", "stage")}
                     result["configured_gates"] = list(policy_gates(state))
                     result["scenario_ids"] = list(state["scenarios"])
+                    if "required_acceptance" in state:
+                        result["required_acceptance"] = state["required_acceptance"]
                 print(json.dumps(result, indent=2))
                 return int(args.task == "audit" and not result["complete"])
             problems = frozen_input_problems(repo, state)
@@ -639,6 +723,8 @@ def main(argv=None):
                 raise WorkflowError("\n".join(problems))
             if args.task == "tdd":
                 record_scenario(repo, run, state, args, command)
+            elif args.task == "scenario-revalidate":
+                revalidate_scenario(repo, run, state, args)
             elif args.task == "characterize":
                 record_characterization(repo, run, state, args, command)
             elif args.task == "check":
