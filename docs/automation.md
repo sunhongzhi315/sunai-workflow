@@ -79,6 +79,23 @@ evidence if its receipt is missing, changed, tracked, or reached through a
 symbolic link. To refresh an affected gate, run `sunai verify` with
 `--gate test`. Other gates retain their own evidence.
 
+### Require named Go test results
+
+For a manual test check, use `--require-go-test PACKAGE:TEST` to confirm that
+each named test passed in Go's structured output. Repeat the option for
+several tests. Use the full Go import path and include the full name for a
+subtest, such as `TestExample/empty`.
+
+```sh
+sunai check example test --require-go-test example.com/project:TestAverage \
+  -- go test -json ./...
+```
+
+SunAI passes the command arguments through as supplied. Put `-json` before
+any arguments for the test binary. The command must exit successfully, and
+each named test and its package must report a pass. A missing or skipped
+test leaves the check pending. The saved evidence keeps the original log.
+
 ## Record independent review and learning
 
 An independent reviewer can supply a private JSON receipt with the candidate

@@ -53,6 +53,10 @@ def record_decision(run, state, args):
     state.pop("delivery", None)
     state.pop("acceptance", None)
     state.pop("scenario_rechecks", None)
+    forward = state.get("forward_checks", {})
+    for name, proof in list(forward.items()):
+        if "requirements_hash" not in proof:
+            del forward[name]
     run.save(state)
 
 
@@ -98,11 +102,19 @@ def scenario_history_hash(state, history):
 
 def scenario_queue(state, candidate, log_intact):
     rows = []
+    requirements = requirements_hash(state)
+    approval_required = state.get("characterization_approval_required")
     for name, history in state["scenarios"].items():
         if name in state.get("existing_scenarios", []):
             proof = state.get("forward_checks", {}).get(name)
+            approval = proof.get("approval") if proof else None
+            recorded_requirements = proof.get("requirements_hash") if proof else None
+            if recorded_requirements is None and not approval_required:
+                recorded_requirements = requirements
             valid = (proof and proof["candidate"] == candidate and proof["exit_code"] == 0
-                     and proof["base"] == state["base"] and log_intact(proof))
+                     and proof["base"] == state["base"] and log_intact(proof)
+                     and recorded_requirements == requirements
+                     and (log_intact(approval) if approval else not approval_required))
             rows.append({"scenario": name, "recorded": ["forward"] if proof else [],
                          "next": None if valid else "characterize"})
             continue

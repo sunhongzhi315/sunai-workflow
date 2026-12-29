@@ -15,6 +15,7 @@ from .bundle import git_root, install, run_demo
 from .context import PHASES, load_context
 from .delivery import (acceptance_problems, ci_problems, merge_preview,
                        record_acceptance, record_ci_receipt)
+from .go_evidence import named_go_passes, validate_go_command
 from .lifecycle import (STEPS, archive, current_stage, decision_problems, metrics,
                         record_decision, render, requirements_hash, reset_scenario,
                         scenario_history_hash, scenario_queue)
@@ -38,6 +39,13 @@ def positive(value):
     if number < 1:
         raise argparse.ArgumentTypeError("use a positive integer")
     return number
+
+
+def go_test_name(value):
+    package, separator, test = value.partition(":")
+    if not separator or not package.strip() or not test.strip() or not value.isprintable():
+        raise argparse.ArgumentTypeError("use an import path and test name as PACKAGE:TEST")
+    return value
 
 
 def profile_arguments(parser):
@@ -90,6 +98,8 @@ def parser_for_cli():
     start.add_argument("--scenario", type=slug, action="append", default=[])
     start.add_argument("--existing-scenario", type=slug, action="append", default=[],
                        help="mark a declared scenario as tracking approved existing behavior")
+    start.add_argument("--require-characterization-approval", action="store_true",
+                       help="require a scoped approval receipt and current checks for existing behavior")
     tdd = tasks.add_parser("tdd", help="record a scenario test run; put its argv after --")
     tdd.add_argument("change", type=slug)
     tdd.add_argument("scenario", type=slug)
@@ -99,13 +109,16 @@ def parser_for_cli():
     forward = tasks.add_parser("characterize", help="run a forward test for approved existing behavior")
     forward.add_argument("change", type=slug)
     forward.add_argument("scenario", type=slug)
-    forward.add_argument("--by", required=True, help="who approved treating this as existing behavior")
-    forward.add_argument("--note", required=True, help="why a historical red run is unavailable")
+    forward.add_argument("--by", help="who approved treating this as existing behavior")
+    forward.add_argument("--note", help="why a historical red run is unavailable")
+    forward.add_argument("--approval", type=Path, help="JSON approval for specific existing scenarios")
     forward.add_argument("--timeout", type=positive, default=300)
     check = tasks.add_parser("check", help="run a check; put its argv after --")
     check.add_argument("change", type=slug)
     check.add_argument("gate", choices=(*BASE_GATES, *EXTRA_GATES))
     check.add_argument("--timeout", type=positive, default=300)
+    check.add_argument("--require-go-test", action="append", type=go_test_name, default=[],
+                       metavar="PACKAGE:TEST", help="require a named pass from go test -json; repeat as needed")
     verify = tasks.add_parser("verify", help="run the frozen policy's project checks")
     verify.add_argument("change", type=slug)
     verify.add_argument("--gate", action="append", type=slug, help="only run selected policy gates")
@@ -231,6 +244,10 @@ def start(repo, run, args):
     existing = set(args.existing_scenario) | (set(previous.get("existing_scenarios", [])) & set(args.scenario))
     if existing:
         state["existing_scenarios"] = sorted(existing)
+    if args.require_characterization_approval or previous.get("characterization_approval_required"):
+        if args.require_characterization_approval and not existing:
+            raise WorkflowError("declare an existing scenario before requiring characterization approval")
+        state["characterization_approval_required"] = True
     policy_path = args.policy or previous.get("policy", {}).get("path")
     if policy_path:
         path = Path(policy_path).as_posix()
@@ -375,29 +392,66 @@ def revalidate_scenario(repo, run, state, args):
 
 
 def record_characterization(repo, run, state, args, command):
-    if args.scenario not in state.get("existing_scenarios", []):
+    existing = state.get("existing_scenarios", [])
+    if args.scenario not in existing:
         raise WorkflowError("declare existing behavior when starting the change")
-    if not args.by.strip() or not args.note.strip():
+    candidate = repo.snapshot()
+    requirements = requirements_hash(state)
+    by, note = args.by, args.note
+    raw = None
+    if args.approval:
+        if by is not None or note is not None:
+            raise WorkflowError("use either a scoped approval or the manual approval arguments")
+        problems = decision_problems(state)
+        if problems:
+            raise WorkflowError("\n".join(problems))
+        raw = args.approval.read_bytes()
+        data = json.loads(raw, object_pairs_hook=unique_fields)
+        if (not isinstance(data, dict) or data.get("base") != state["base"]
+                or data.get("candidate") != candidate or data.get("requirements_hash") != requirements):
+            raise WorkflowError("approval must match the base, candidate and current requirements")
+        approved = data.get("scenarios")
+        if (not isinstance(approved, dict) or args.scenario not in approved
+                or set(approved) - set(existing)
+                or not all(isinstance(value, str) and value.strip() for value in approved.values())):
+            raise WorkflowError("approve only declared existing scenarios and give each a reason")
+        by, note = data.get("by"), approved[args.scenario]
+    elif state.get("characterization_approval_required"):
+        raise WorkflowError("this change requires a scoped characterization approval")
+    if not all(isinstance(value, str) and value.strip() for value in (by, note)):
         raise WorkflowError("record who approved the existing behavior and why")
+    if state.get("characterization_approval_required"):
+        problems = check_problems(repo, run, state, candidate)
+        if problems:
+            raise WorkflowError("\n".join(problems))
     checks = state.setdefault("forward_checks", {})
     checks.pop(args.scenario, None)
     run.save(state)
-    record = run_command(repo, run, command, args.timeout)
+    record = run_command(repo, run, command, args.timeout, target=candidate)
     if record["exit_code"] != 0:
         raise WorkflowError(f"forward test returned exit code {record['exit_code']}")
-    checks[args.scenario] = {**record, "base": state["base"], "by": args.by, "note": args.note}
+    record.update(base=state["base"], by=by, note=note, requirements_hash=requirements)
+    if raw is not None:
+        record["approval"] = run.save_receipt("characterization", raw)
+    checks[args.scenario] = record
     run.save(state)
 
 
 def record_check(repo, run, state, args, command):
     if args.gate in policy_gates(state):
         raise WorkflowError(f"check {args.gate} is configured; use sunai verify for this gate")
+    names = list(dict.fromkeys(args.require_go_test))
+    if names:
+        validate_go_command(command)
     if args.gate in state["checks"]:
         del state["checks"][args.gate]
         run.save(state)
     record = run_command(repo, run, command, args.timeout)
     if record["exit_code"]:
         raise WorkflowError(f"{args.gate} check returned exit code {record['exit_code']}")
+    if names:
+        named_go_passes(run.directory / record["log"], names)
+        record["go_tests"] = names
     state["checks"][args.gate] = record
     run.save(state)
 
@@ -464,6 +518,12 @@ def check_matches(repo, run, record, candidate, policy=None):
         except (OSError, WorkflowError):
             return False
     return True
+
+
+def check_problems(repo, run, state, candidate):
+    policies = policy_gates(state)
+    return [f"check {gate}: run on the current candidate" for gate in state["gates"]
+            if not check_matches(repo, run, state["checks"].get(gate), candidate, policies.get(gate))]
 
 
 def verify_policy(repo, run, state, args):
@@ -551,10 +611,7 @@ def report(repo, run, state, commit=None):
             pending.append(f"scenario {scenario}: rerun refactor on the current candidate")
         elif item["next"] is not None:
             pending.append(f"scenario {scenario}: run {item['next']}")
-    for gate in state["gates"]:
-        record = state["checks"].get(gate)
-        if not check_matches(repo, run, record, candidate, policy_gates(state).get(gate)):
-            pending.append(f"check {gate}: run on the current candidate")
+    pending.extend(check_problems(repo, run, state, candidate))
     review = state["review"]
     if not review or review["candidate"] != candidate:
         pending.append("review: record approval of the current candidate")

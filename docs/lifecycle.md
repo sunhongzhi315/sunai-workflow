@@ -40,6 +40,36 @@ record is bound to the fixed base, current candidate and its actual command.
 It supplies characterization evidence for that declared scenario. It does
 not reconstruct a historical test run.
 
+Use `--require-characterization-approval` at start for a change whose existing
+scenarios require a written approval. Run the planned project checks on the
+current candidate while those scenarios are pending. Have the maintainer
+check the original implementation and requirements at the base, then list
+only the existing cases they approve. Get the base, candidate and
+`requirements_hash` values from `sunai status`.
+
+```json
+{
+  "base": "<base commit>",
+  "candidate": "<current candidate hash>",
+  "requirements_hash": "<current requirements hash>",
+  "by": "<maintainer who approved the scope>",
+  "scenarios": {
+    "empty-input": "The base already returns zero for an empty list."
+  }
+}
+```
+
+Run the real forward test for each approved case. Archive the approval with
+the forward record and keep final code review as a separate gate.
+
+```sh
+sunai characterize example empty-input --approval /tmp/approved-cases.json \
+  -- python3 -m unittest tests.test_average.AverageTest.test_empty_input
+```
+
+Changes to the candidate or confirmed requirements require a current
+approval and a new execution. Use normal TDD for new or changed behavior.
+
 ## Revalidate a recorded scenario
 
 When a current candidate changes and the reviewed requirement and assertions

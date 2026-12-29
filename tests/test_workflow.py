@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -644,6 +645,70 @@ class ExampleTest(unittest.TestCase):
         self.git("config", "merge.renormalize", "true")
         self.assertIn("renormalization", self.cli(*preview, target, code=2).stderr)
 
+    def test_characterization_approval_covers_only_the_approved_existing_scenarios(self):
+        self.init("--scenario", "format", "--scenario", "new-result",
+                  "--existing-scenario", "answer", "--existing-scenario", "format",
+                  "--require-characterization-approval")
+        self.cli("decision", "example", "base-type", "--question", "What did the base return?")
+        self.cli("decision", "example", "base-type", "--answer", "An integer.")
+        state = self.snapshot()
+        approval = self.repo / ".git/sunai/example/approval.json"
+        payload = {
+            "base": state["base"], "candidate": state["candidate"],
+            "requirements_hash": state["requirements_hash"], "by": "maintainer",
+            "scenarios": {"answer": "The implementation at the base returns the same integer."},
+        }
+        command = (sys.executable, "-c", "from feature import answer; assert answer() == 0")
+        forward = ("characterize", "example", "answer", "--approval", str(approval))
+        approval.write_text(json.dumps(payload))
+        self.cli(*forward, "--", *command, code=2)
+        self.cli("check", "example", "test", "--", *command)
+        self.cli("characterize", "example", "answer", "--by", "maintainer", "--note", "Checked.",
+                 "--", *command, code=2)
+        self.cli("characterize", "example", "format", "--approval", str(approval),
+                 "--", *command, code=2)
+        approval.write_text(json.dumps(dict(payload, scenarios={**payload["scenarios"],
+                                                               "new-result": "A new behavior."})))
+        self.cli(*forward, "--", *command, code=2)
+        approval.write_text(json.dumps(payload))
+        self.cli(*forward, "--", *command)
+        saved = self.snapshot()
+        self.assertEqual(list(saved["forward_checks"]), ["answer"])
+        self.assertEqual(saved["scenarios"]["answer"], [])
+        receipt = saved["forward_checks"]["answer"]["approval"]
+        (approval.parent / receipt["log"]).write_text("edited")
+        self.assertIn("scenario answer: run characterize", self.snapshot("audit", code=1)["pending"])
+        self.cli("decision", "example", "base-type", "--answer", "A string.")
+        self.cli(*forward, "--", *command, code=2)
+
+    def test_check_accepts_named_go_passes_and_rejects_skipped_tests(self):
+        go = shutil.which("go")
+        if go is None:
+            self.skipTest("Go is unavailable")
+        self.write("go.mod", "module example.com/check\n\ngo 1.18\n")
+        self.write("check_test.go", (
+            "package check\n"
+            "import \"testing\"\n"
+            "func TestPassed(t *testing.T) {}\n"
+            "func TestSkipped(t *testing.T) { t.Skip(\"fixture\") }\n"
+        ))
+        self.init()
+        command = (go, "test", "-json", "./...")
+        self.cli("check", "example", "test", "--require-go-test", "example.com/check:TestPassed",
+                 "--", *command)
+        saved = self.snapshot()["checks"]["test"]
+        self.assertEqual(saved["go_tests"], ["example.com/check:TestPassed"])
+        self.assertEqual(saved["command"], list(command))
+        self.cli("check", "example", "test", "--require-go-test", "example.com/check:TestPassed",
+                 "--", go, "test", "./...", "-args", "-json", code=2)
+        self.assertEqual(self.snapshot()["checks"]["test"], saved)
+        self.cli("check", "example", "test", "--require-go-test", "example.com/check:TestPassed",
+                 "--", go, "test", "-json", "-json=false", "./...", code=2)
+        self.assertEqual(self.snapshot()["checks"]["test"], saved)
+        self.cli("check", "example", "test", "--require-go-test", "example.com/check:TestSkipped",
+                 "--", *command, code=2)
+        self.assertNotIn("test", self.snapshot()["checks"])
+
     def test_existing_scenario_keeps_forward_evidence_separate_from_tdd(self):
         self.init("--existing-scenario", "answer")
         self.tdd("red", "--expect", "AssertionError", code=2)
@@ -656,6 +721,24 @@ class ExampleTest(unittest.TestCase):
                          ["forward"])
         self.write("feature.py", "def answer():\n    return 0 * 2\n")
         self.assertIn("characterize", " ".join(self.snapshot("audit", code=1)["pending"]))
+
+    def test_legacy_characterization_survives_upgrade_until_a_decision_changes(self):
+        self.init("--existing-scenario", "answer")
+        self.cli("decision", "example", "result", "--question", "What does the base return?")
+        self.cli("decision", "example", "result", "--answer", "An integer.")
+        self.cli("characterize", "example", "answer", "--by", "maintainer",
+                 "--note", "Checked the base.", "--",
+                 sys.executable, "-c", "from feature import answer; assert answer() == 0")
+        state_path = self.repo / ".git/sunai/example/state.json"
+        legacy = json.loads(state_path.read_text())
+        legacy["forward_checks"]["answer"].pop("requirements_hash")
+        state_path.write_text(json.dumps(legacy))
+        before = json.loads(self.cli("scenario-plan", "example").stdout)[0]
+        self.assertIsNone(before["next"])
+        self.cli("decision", "example", "result", "--answer", "A string.")
+        self.assertNotIn("answer", self.snapshot()["forward_checks"])
+        after = json.loads(self.cli("scenario-plan", "example").stdout)[0]
+        self.assertEqual(after["next"], "characterize")
 
 
 if __name__ == "__main__":
