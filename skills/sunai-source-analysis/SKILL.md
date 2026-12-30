@@ -1,9 +1,28 @@
 ---
 name: sunai-source-analysis
-description: Establish source and architecture evidence when the SunAI workflow needs current behavior, symbols, callers, or impact scope.
+description: Select the right evidence for questions about current behavior, symbols, configuration, schemas, documentation, or change impact.
 ---
 
 # Source Analysis
+
+## Pick a lookup for each fact
+
+| Question | Where to look |
+| --- | --- |
+| What calls a known symbol, or what changes if I edit it? | Use the configured structural index or language server. Read the relevant source for implementation details. |
+| Where is a known setting, log message, or command documented? | Search for the literal in relevant files and read it in context. |
+| Which files explain unfamiliar behavior, configuration, or tables? | Use an existing source index to find candidate files. Verify each candidate against the current worktree. |
+
+Split mixed questions. For example, locate the configuration file, read the
+setting, then use structural lookup to identify its readers. Reproduce the
+behavior separately when the question requires runtime evidence.
+
+If the project already exports a source index, `sunai lookup --help` shows a
+read-only way to rank candidate paths. When an index is unavailable or returns
+no relevant suggestion, use a scoped text search for files or values and
+targeted source reading for code. State which relationships still need checking.
+Keep index generation and required architecture review in the project's
+separate workflow.
 
 ## Evidence to gather
 

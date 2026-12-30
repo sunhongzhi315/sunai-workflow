@@ -36,6 +36,46 @@ Read the [workflow rules](../rules/core.md) first. Apply the rules for
 [review](../rules/review-tooling.md), [Git](../rules/git.md) and
 [project conventions](../rules/project-standards.md) as those topics arise.
 
+## Find relevant files with an existing index
+
+If you already have a local source index, use it to narrow file discovery.
+Run this command in the target worktree to find cache settings.
+
+```sh
+sunai lookup --index .sunai/local-index.json --kind config cache size
+```
+
+Use the category that fits the question. `source` matches common code file
+extensions, `config` matches settings files such as TOML and YAML, `schema`
+matches SQL and DDL, and `docs` matches common text documentation extensions.
+Pass short search terms as separate arguments, with phrases quoted when needed.
+
+Supply an existing JSON export or convert it to this shape. Each node has a
+repository-relative `filePath` and can include a `name`, `summary`, or string
+`tags`. If the index includes `project.repositoryRoot`, its value must match
+the absolute Git worktree root.
+
+```json
+{
+  "nodes": [
+    {
+      "filePath": "config/cache.toml",
+      "name": "Cache settings",
+      "tags": ["size", "expiration"]
+    }
+  ]
+}
+```
+
+The read-only command returns up to five Git-visible files in the current
+worktree, ranked by the number of distinct terms that match case-insensitively.
+Its JSON response contains a status and the candidate paths. A missing,
+unusable, or unmatched index returns `{"status": "fallback", "paths": []}`.
+Use a scoped text search when you get a fallback. Read current files to
+confirm candidate matches, and use structural tools for caller or impact
+questions. Follow the [source analysis skill](../skills/sunai-source-analysis/SKILL.md)
+for mixed questions.
+
 ## Freeze a design and record evidence
 
 Use the [document starters](../templates/change/) to prepare artifacts in the

@@ -60,6 +60,70 @@ class ExampleTest(unittest.TestCase):
     def snapshot(self, command="status", code=0):
         return json.loads(self.cli(command, "example", code=code).stdout)
 
+    def test_lookup_ranks_distinct_terms_by_file_and_kind(self):
+        files = ["settings.toml", "defaults.yaml", "a.json", "b.ini", "c.conf", "d.yml",
+                 "feature.py", "tables.sql", "guide.md"]
+        for name in files:
+            self.write(name, "content stays private")
+        self.write("index.json", json.dumps({"nodes": [
+            *({"filePath": path, "summary": "Cache index-only-text"} for path in files),
+            {"filePath": "settings.toml", "tags": ["缓存"]},
+            {"filePath": "defaults.yaml", "name": "cache"},
+            {"filePath": "defaults.yaml", "tags": ["Cache", "CACHE"]},
+        ]}))
+        before = self.git("status", "--porcelain")
+        expected = {
+            "config": ["settings.toml", "a.json", "b.ini", "c.conf", "d.yml"],
+            "source": ["feature.py"],
+            "schema": ["tables.sql"],
+            "docs": ["guide.md"],
+        }
+        for kind, paths in expected.items():
+            with self.subTest(kind=kind):
+                result = self.cli("lookup", "--index", "index.json", "--kind", kind,
+                                  "cache", "CACHE", "缓存")
+                self.assertEqual(json.loads(result.stdout), {"status": "hints", "paths": paths})
+                self.assertNotIn("index-only-text", result.stdout + result.stderr)
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertFalse((self.repo / ".git/sunai").exists())
+
+    def test_lookup_falls_back_and_keeps_paths_inside_the_worktree(self):
+        def lookup(index="index.json"):
+            return json.loads(self.cli("lookup", "--index", index, "--kind", "config", "cache").stdout)
+
+        fallback = {"status": "fallback", "paths": []}
+        self.assertEqual(lookup(), fallback)
+        self.write("index.json", "invalid JSON")
+        self.assertEqual(lookup(), fallback)
+        with tempfile.TemporaryDirectory() as outside:
+            foreign = Path(outside)
+            (foreign / "external.toml").write_text("content stays private")
+            (self.repo / "linked").symlink_to(foreign, target_is_directory=True)
+            (self.repo / "linked.toml").symlink_to(foreign / "external.toml")
+            (self.repo / "local-link.toml").symlink_to("fixed.toml")
+            self.write("removed.toml", "")
+            self.git("add", "removed.toml")
+            (self.repo / "removed.toml").unlink()
+            self.write(".gitignore", "ignored.toml\n")
+            self.write("ignored.toml", "")
+            self.write("fixed.toml", "")
+            nodes = [{"filePath": path, "name": "cache"} for path in (
+                str(foreign / "external.toml"), "../external.toml", "linked/external.toml",
+                "linked.toml", "local-link.toml", "removed.toml", "ignored.toml",
+                "index.json", "fixed.toml",
+            )]
+            index = {"nodes": [None, *nodes], "project": {"repositoryRoot": str(foreign)}}
+            self.write("index.json", json.dumps(index))
+            self.assertEqual(lookup(), fallback)
+            index.pop("project")
+            self.write("index.json", json.dumps(index))
+            (foreign / "index.json").write_text(json.dumps(index))
+            (self.repo / "linked-index.json").symlink_to(foreign / "index.json")
+            self.assertEqual(lookup("linked-index.json"), fallback)
+            self.assertEqual(lookup(), {"status": "hints", "paths": ["fixed.toml"]})
+            (self.repo / "fixed.toml").unlink()
+            self.assertEqual(lookup(), fallback)
+
     def hook_environment(self, directory):
         launcher = directory / "sunai"
         launcher.write_text('#!/bin/sh\nexec "$SUNAI_TEST_PYTHON" -m sunai "$@"\n')

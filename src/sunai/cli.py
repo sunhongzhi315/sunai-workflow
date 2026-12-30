@@ -22,6 +22,7 @@ from .lifecycle import (STEPS, archive, current_stage, decision_problems, metric
 from .policy import (IDENTIFIER, environment_key, load_policy, normalize_scope,
                      outside_scope, receipt_digest, scope_report, unique_fields)
 from .repository import Repository, Run, WorkflowError, command_environment, digest_file, fingerprint
+from .source_lookup import SUFFIXES, lookup
 
 RISKS = ("security", "compatibility", "integration", "isolation")
 BASE_GATES = ("test", "docs")
@@ -73,6 +74,10 @@ def parser_for_cli():
     context = tasks.add_parser("context", help="list or read the installed reference files for a phase")
     context.add_argument("phase", choices=PHASES)
     context.add_argument("--show", action="store_true", help="include reference file contents")
+    find = tasks.add_parser("lookup", help="suggest current worktree paths from a local source index")
+    find.add_argument("--index", required=True, metavar="PATH", help="repository-relative JSON index")
+    find.add_argument("--kind", required=True, choices=SUFFIXES)
+    find.add_argument("terms", nargs="+", metavar="TERM")
     start = tasks.add_parser("start", help="record a reviewed plan for a change")
     start.add_argument("change", type=slug)
     profile_arguments(start)
@@ -679,6 +684,9 @@ def main(argv=None):
         repo = Repository()
         if args.task == "context":
             print(json.dumps(load_context(repo, args.phase, args.show), indent=2))
+            return 0
+        if args.task == "lookup":
+            print(json.dumps(lookup(repo, args.index, args.kind, args.terms)))
             return 0
         if args.task == "merge-check":
             result = merge_preview(repo, args.source, args.target)
