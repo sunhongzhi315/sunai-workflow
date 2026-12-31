@@ -23,6 +23,7 @@ from .policy import (IDENTIFIER, environment_key, load_policy, normalize_scope,
                      outside_scope, receipt_digest, scope_report, unique_fields)
 from .repository import Repository, Run, WorkflowError, command_environment, digest_file, fingerprint
 from .source_lookup import SUFFIXES, lookup
+from .storage import load_storage_contract, record_storage, storage_evidence
 
 RISKS = ("security", "compatibility", "integration", "isolation")
 BASE_GATES = ("test", "docs")
@@ -85,6 +86,8 @@ def parser_for_cli():
     start.add_argument("--spec", required=True, help="repository-relative plan and acceptance criteria")
     start.add_argument("--artifact", action="append", default=[], metavar="PATH",
                        help="freeze another reviewed file, such as a design; repeat as needed")
+    start.add_argument("--storage-contract", metavar="PATH",
+                       help="freeze a JSON write contract and require a reviewed sample")
     start.add_argument("--scope", action="append", default=[], metavar="PATH",
                        help="allow a literal file or a directory ending in /; repeat as needed")
     start.add_argument("--policy", metavar="PATH", help="freeze a JSON project check policy")
@@ -129,6 +132,9 @@ def parser_for_cli():
     verify.add_argument("--gate", action="append", type=slug, help="only run selected policy gates")
     verify.add_argument("--reuse", action="store_true",
                         help="reuse intact evidence for the same candidate and execution environment")
+    storage = tasks.add_parser("storage-check", help="validate a private JSON write sample")
+    storage.add_argument("change", type=slug)
+    storage.add_argument("--sample", required=True, metavar="PATH")
     review = tasks.add_parser("review", help="record a review of the candidate shown by status")
     review.add_argument("change", type=slug)
     review.add_argument("--candidate")
@@ -219,6 +225,14 @@ def start(repo, run, args):
         raise WorkflowError("existing scenarios must also be declared with --scenario")
     spec = Path(args.spec).as_posix()
     artifacts = [Path(path).as_posix() for path in args.artifact or previous.get("artifacts", {})]
+    previous_storage = previous.get("storage_contract")
+    storage = args.storage_contract or previous_storage
+    if storage:
+        storage = Path(storage).as_posix()
+        if not args.artifact and previous_storage in artifacts and storage != previous_storage:
+            artifacts.remove(previous_storage)
+        if storage not in artifacts:
+            artifacts.append(storage)
     if spec in artifacts or len(set(artifacts)) != len(artifacts):
         raise WorkflowError("the spec and additional artifacts must be distinct files")
     scope = sorted({normalize_scope(path) for path in args.scope or previous.get("scope", [])})
@@ -262,7 +276,10 @@ def start(repo, run, args):
         if previous.get("policy") and state["policy"] != previous["policy"]:
             raise WorkflowError("use a new change ID to revise the frozen check policy")
         state["gates"] = sorted_gates(set(state["gates"]) | state["policy"]["gates"].keys())
-    if args.require_review_receipt or previous.get("review_receipt_required"):
+    if storage:
+        load_storage_contract(repo, storage, state["artifacts"][storage])
+        state["storage_contract"] = storage
+    if storage or args.require_review_receipt or previous.get("review_receipt_required"):
         state["review_receipt_required"] = True
     if args.require_knowledge or previous.get("knowledge_required"):
         state["knowledge_required"] = True
@@ -484,6 +501,11 @@ def record_review(repo, run, state, args):
         run.save(state)
         raise WorkflowError("a review receipt must pass without blocking findings")
     record = {"candidate": candidate, "by": by, "note": note}
+    if state.get("storage_contract"):
+        evidence = storage_evidence(repo, state, candidate)
+        if not evidence or payload.get("storage_evidence") != evidence:
+            raise WorkflowError("review receipt must name the current verified storage evidence")
+        record["storage_evidence"] = evidence
     if receipt is not None:
         record["receipt"] = run.save_receipt("review", receipt)
     state["review"] = record
@@ -617,6 +639,10 @@ def report(repo, run, state, commit=None):
         elif item["next"] is not None:
             pending.append(f"scenario {scenario}: run {item['next']}")
     pending.extend(check_problems(repo, run, state, candidate))
+    storage = state.get("storage_contract")
+    evidence = storage_evidence(repo, state, candidate) if storage and not design_changed else None
+    if storage and not evidence:
+        pending.append("check storage: validate the current write sample")
     review = state["review"]
     if not review or review["candidate"] != candidate:
         pending.append("review: record approval of the current candidate")
@@ -624,6 +650,8 @@ def report(repo, run, state, commit=None):
         pending.append("review: archived receipt is missing or changed")
     elif state.get("review_receipt_required") and not review.get("receipt"):
         pending.append("review: record a passing structured review receipt")
+    elif storage and (not evidence or review.get("storage_evidence") != evidence):
+        pending.append("review: review the current storage evidence")
     knowledge = state.get("knowledge")
     if state.get("knowledge_required") and (not knowledge or knowledge["candidate"] != candidate):
         pending.append("knowledge: record a decision for the current candidate")
@@ -632,6 +660,8 @@ def report(repo, run, state, commit=None):
     result = {"complete": not pending, "candidate": candidate, "pending": pending,
               "requirements_hash": requirements_hash(state),
               "stage": current_stage(state, pending, design_changed), **state}
+    if storage:
+        result["storage_evidence"] = evidence
     if commit:
         result["commit"] = commit
     return result
@@ -796,6 +826,8 @@ def main(argv=None):
                 record_check(repo, run, state, args, command)
             elif args.task == "verify":
                 verify_policy(repo, run, state, args)
+            elif args.task == "storage-check":
+                record_storage(repo, run, state, args.sample)
             elif args.task == "knowledge":
                 record_knowledge(repo, run, state, args)
             elif args.task == "decision":

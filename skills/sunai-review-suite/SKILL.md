@@ -16,6 +16,11 @@ boundaries, failure and security behavior, regressions and test coverage.
 Distinguish new blockers from unrelated baseline issues. Include evidence and
 the location for each finding.
 
+When a change declares a storage contract, check the approved shape against
+the JSON captured at the actual write boundary. Confirm the test command,
+sample source and affected readers. Include the current `storage_evidence`
+from `sunai status` in the review receipt.
+
 After fixes, review the changed areas, verify the remaining findings and
 confirm required commands ran on the final candidate. Record the actual
 reviewer, outcome and current hash through `sunai review`. When a PR exists

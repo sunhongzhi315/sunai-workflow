@@ -96,6 +96,54 @@ any arguments for the test binary. The command must exit successfully, and
 each named test and its package must report a pass. A missing or skipped
 test leaves the check pending. The saved evidence keeps the original log.
 
+## Verify the JSON a project writes
+
+Use a storage contract when the approved design specifies the exact JSON
+written by an operation. Save the approved shapes for representative cases in
+a Git-visible file, for example `changes/cache/storage.json`.
+
+```json
+{
+  "create": {"key": "string", "hits": "integer", "state": "literal:ready"},
+  "clear": {"entries": []}
+}
+```
+
+Each case defines a complete shape. Objects require the listed keys. Arrays
+describe the length and order of that sample. Supported scalar types are
+`string`, `integer`, `number`, `boolean`, and `null`. Use `literal:` followed
+by the exact text when a case requires a specific string. Use separate cases
+when a key must be present in one branch and omitted in another.
+
+Freeze the contract with the spec during the design review.
+
+```sh
+sunai start cache --spec changes/cache/spec.md --scenario write-cache \
+  --storage-contract changes/cache/storage.json
+```
+
+Have project tests capture the JSON at the actual write boundary or read it
+back from an isolated store. Save the captured values under the same case
+names in a local Git-ignored file. Preserve keys and value types if you redact
+sensitive values. Use separate tests for branch conditions, ranges, and
+compatibility with existing records.
+
+```sh
+sunai storage-check cache --sample .local/cache-writes.json
+sunai status cache
+```
+
+The check records a hash of the sample and rejects mismatched cases, fields,
+types, array shapes, literals, and duplicate keys. The sample must be a
+regular file without symbolic or additional hard links. SunAI stores the
+fingerprint and the local file reference in its private runtime.
+
+The reviewer checks the approved contract, test command and sample source.
+Add the current `storage_evidence` from `sunai status` to the structured review
+receipt. A changed sample or candidate requires a new check and review.
+When the approved contract changes, restart with the approval reason to
+freeze it again. Existing decision answers remain recorded.
+
 ## Record independent review and learning
 
 An independent reviewer can supply a private JSON receipt with the candidate

@@ -60,6 +60,75 @@ class ExampleTest(unittest.TestCase):
     def snapshot(self, command="status", code=0):
         return json.loads(self.cli(command, "example", code=code).stdout)
 
+    def test_storage_contract_binds_review_to_write_sample_and_frozen_plan(self):
+        self.write(".gitignore", "__pycache__/\n.local/\n")
+        (self.repo / ".local").mkdir()
+        self.write("storage.json", '{"create":{"key":"string","count":"integer"}}')
+        self.cli("start", "example", "--spec", "design.md", "--kind", "docs")
+        self.cli("decision", "example", "storage-shape", "--question", "Which fields are stored?")
+        self.cli("decision", "example", "storage-shape", "--answer", "Store key and count")
+        self.cli("start", "example", "--kind", "docs", "--spec", "design.md",
+                 "--storage-contract", "storage.json", "--restart-reason", "Approved the store shape")
+        status = self.snapshot()
+        self.assertEqual(status["decisions"]["storage-shape"]["answer"], "Store key and count")
+        self.assertIn("storage.json", status["artifacts"])
+        self.assertIn("check storage: validate the current write sample", status["pending"])
+        self.write(".local/sample.json", '{"create":{"key":"demo","count":1}}')
+        self.cli("storage-check", "example", "--sample", ".local/sample.json")
+        self.cli("check", "example", "docs", "--", sys.executable, "-c", "pass")
+        report = self.snapshot()
+        approval = {"candidate": report["candidate"], "storage_evidence": report["storage_evidence"],
+                    "by": "Reviewer", "note": "Checked the saved fields", "decision": "pass", "blocking": []}
+        self.write(".local/review.json", json.dumps(approval))
+        self.cli("review", "example", "--report", ".local/review.json")
+        self.assertTrue(self.snapshot("audit")["complete"])
+
+        self.write(".local/sample.json", '{"create":{"key":"demo","count":2}}')
+        stale = self.snapshot("audit", code=1)
+        self.assertIsNone(stale["storage_evidence"])
+        self.cli("storage-check", "example", "--sample", ".local/sample.json")
+        changed = self.snapshot("audit", code=1)
+        self.assertNotEqual(changed["storage_evidence"], approval["storage_evidence"])
+        self.assertIn("review: review the current storage evidence", changed["pending"])
+        self.cli("review", "example", "--report", ".local/review.json", code=2)
+        self.write("storage.json", '{"create":{"key":"string"}}')
+        self.assertTrue(any("artifact changed" in item for item in self.snapshot("audit", code=1)["pending"]))
+
+    def test_storage_contract_rejects_mismatches_and_nonprivate_samples(self):
+        self.write(".gitignore", "__pycache__/\n.local/\n")
+        (self.repo / ".local").mkdir()
+        self.write("storage.json", '{"create":{"rows":[{"count":"integer","stage":"literal:saved"}]},'
+                   '"clear":{"rows":[]}}')
+        self.init("--storage-contract", "storage.json")
+        valid = '{"create":{"rows":[{"count":1,"stage":"saved"}]},"clear":{"rows":[]}}'
+        invalid = (
+            valid.replace('"count":1', '"count":true'),
+            valid.replace('"count":1', '"count":1.0'),
+            valid.replace('"count":1', '"count":1,"count":2'),
+            valid.replace('"count":1', '"count":1,"unexpected":"SAMPLE_VALUE"'),
+            valid.replace('"count":1,', ''),
+            valid.replace('"saved"', '"SAMPLE_VALUE"'),
+            valid.replace('"clear":{"rows":[]}', '"other":{"rows":[]}'),
+        )
+        self.write("sample.json", valid)
+        self.cli("storage-check", "example", "--sample", "sample.json", code=2)
+        for raw in invalid:
+            with self.subTest(raw=raw):
+                self.write(".local/sample.json", raw)
+                rejected = self.cli("storage-check", "example", "--sample", ".local/sample.json", code=2)
+                self.assertNotIn("SAMPLE_VALUE", rejected.stdout + rejected.stderr)
+        sample = self.repo / ".local/sample.json"
+        sample.unlink()
+        sample.symlink_to("../sample.json")
+        self.cli("storage-check", "example", "--sample", ".local/sample.json", code=2)
+        sample.unlink()
+        os.link(self.repo / "sample.json", sample)
+        self.cli("storage-check", "example", "--sample", ".local/sample.json", code=2)
+        sample.unlink()
+        self.write(".local/sample.json", valid)
+        self.cli("storage-check", "example", "--sample", ".local/sample.json")
+        self.assertIsNotNone(self.snapshot()["storage_evidence"])
+
     def test_lookup_ranks_distinct_terms_by_file_and_kind(self):
         files = ["settings.toml", "defaults.yaml", "a.json", "b.ini", "c.conf", "d.yml",
                  "feature.py", "tables.sql", "guide.md"]

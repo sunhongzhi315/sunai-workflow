@@ -1,4 +1,4 @@
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -74,7 +74,8 @@ def scope_report(repo, state, entries):
     return {"base": state["base"], "allowed": allowed, "paths": paths, "outside": outside}
 
 
-def receipt_digest(repo, receipt):
+@contextmanager
+def open_receipt(repo, receipt, *, single_link=False):
     if repo.git_result("check-ignore", "--quiet", "--", f"./{receipt}").returncode:
         raise WorkflowError(f"check receipt must be ignored by Git: {receipt}")
     parts = Path(receipt).parts
@@ -91,12 +92,18 @@ def receipt_digest(repo, receipt):
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode):
                 raise WorkflowError(f"check receipt must be a regular file: {receipt}")
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if single_link and before.st_nlink != 1:
+                raise WorkflowError(f"check receipt must have one filesystem link: {receipt}")
+            yield stream
             after = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False)
-            fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+            fields = ("st_dev", "st_ino", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
             if any(getattr(before, field) != getattr(after, field) for field in fields):
                 raise WorkflowError(f"check receipt changed while being read: {receipt}")
-    return digest
+
+
+def receipt_digest(repo, receipt, *, single_link=False):
+    with open_receipt(repo, receipt, single_link=single_link) as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def environment_key(repo, commands):
